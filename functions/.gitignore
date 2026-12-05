@@ -1,0 +1,4 @@
+node_modules/
+lib/
+# Disalin otomatis dari src/modules/hr oleh `npm run sync-engine` (satu sumber kebenaran engine)
+src/hr/

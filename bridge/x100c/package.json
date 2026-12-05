@@ -1,0 +1,14 @@
+{
+  "name": "homypack-x100c-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Middleware HTTP lokal untuk menghubungkan mesin fingerprint Solution X100C (TCP 4370) ke modul HR HOMYPACK (HTTP_API)",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "zklib-js": "*"
+  }
+}

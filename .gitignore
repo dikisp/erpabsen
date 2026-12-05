@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+*/node_modules/
+**/node_modules/
+
+# Build & cache
+dist/
+functions/lib/
+.firebase/
+*.tsbuildinfo
+
+# Environment & Secrets (JANGAN PERNAH DI-COMMIT)
+.env
+.env.*
+!.env.example
+!bridge/x100c/.env.example
+**/serviceAccountKey.json
+**/*firebase-adminsdk*.json
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log

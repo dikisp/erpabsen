@@ -1,0 +1,21 @@
+{
+  "name": "homypack-hr-functions",
+  "private": true,
+  "description": "Backend tervalidasi untuk modul HR & Payroll HOMYPACK ERP",
+  "engines": { "node": "20" },
+  "main": "lib/index.js",
+  "scripts": {
+    "sync-engine": "node scripts/sync-engine.mjs",
+    "build": "npm run sync-engine && tsc",
+    "serve": "npm run build && firebase emulators:start --only functions,firestore",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^20.0.0"
+  }
+}

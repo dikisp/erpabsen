@@ -1,0 +1,27 @@
+rules_version = '2';
+
+// Berkas HR: foto karyawan (hr/employees) & bukti izin/sakit (hr/leave).
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function role() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role; }
+    function validFile() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)|application/pdf');
+    }
+
+    match /hr/employees/{file} {
+      allow read: if signedIn();
+      allow write: if signedIn() && role() in ['OWNER', 'ADMIN_HR'] && validFile();
+    }
+
+    match /hr/leave/{file} {
+      allow read: if signedIn() && role() in ['OWNER', 'ADMIN_HR', 'KEPALA_BAGIAN', 'EMPLOYEE'];
+      allow write: if signedIn() && role() in ['OWNER', 'ADMIN_HR', 'KEPALA_BAGIAN', 'EMPLOYEE'] && validFile();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

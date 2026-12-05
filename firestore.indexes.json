@@ -1,0 +1,10 @@
+{
+  "indexes": [
+    { "collectionGroup": "attendance_records", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "employeeId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "ASCENDING" }] },
+    { "collectionGroup": "attendance_records", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "departmentId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "ASCENDING" }] },
+    { "collectionGroup": "overtime_requests", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "employeeId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "ASCENDING" }] },
+    { "collectionGroup": "overtime_requests", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "departmentId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "ASCENDING" }] },
+    { "collectionGroup": "payroll_records", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "runId", "order": "ASCENDING" }, { "fieldPath": "runStatus", "order": "ASCENDING" }] }
+  ],
+  "fieldOverrides": []
+}
