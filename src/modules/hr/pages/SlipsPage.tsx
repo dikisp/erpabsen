@@ -8,7 +8,7 @@ import { useCollection } from '../hooks/useCollection';
 import { useHr } from '../hooks/HrProvider';
 import { PrintPortal, SlipDocument, SlipStatus } from '../components/SlipView';
 import { SearchInput } from '../components/shared';
-import { Alert, Button, Card, EmptyState, Modal, PageHeader, Spinner, Table, Td, Th, useAction } from '@/components/ui';
+import { Alert, Button, Card, EmptyState, Modal, PageHeader, Pagination, Spinner, Table, Td, Th, useAction, usePagination } from '@/components/ui';
 
 export default function SlipsPage() {
   const { user, can } = useHr();
@@ -21,6 +21,7 @@ export default function SlipsPage() {
     const s = q.trim().toLowerCase();
     return [...data].sort((a, b) => b.periodStart.localeCompare(a.periodStart) || a.record.employeeName.localeCompare(b.record.employeeName)).filter((x) => !s || `${x.record.employeeName} ${x.slipNo} ${x.periodStart}`.toLowerCase().includes(s));
   }, [data, q]);
+  const slipPg = usePagination(list, 10);
 
   return (
     <>
@@ -29,22 +30,25 @@ export default function SlipsPage() {
       <Card pad={false}>
         {all && <div className="border-b border-slate-200 p-3"><SearchInput value={q} onChange={setQ} placeholder="Cari nama, no. slip, periode…" /></div>}
         {loading ? <Spinner /> : list.length === 0 ? <EmptyState title="Belum ada slip gaji" hint="Slip muncul setelah payroll periode tersebut berstatus PAID." /> : (
-          <Table>
-            <thead><tr><Th>No. Slip</Th>{all && <Th>Karyawan</Th>}<Th>Periode</Th><Th>Tgl Bayar</Th><Th right>Gaji Bersih</Th><Th>Status</Th><Th /></tr></thead>
-            <tbody>
-              {list.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50">
-                  <Td className="font-mono text-xs">{s.slipNo}</Td>
-                  {all && <Td><p className="font-medium text-slate-900">{s.record.employeeName}</p><p className="text-xs text-slate-500">{s.record.employeeCode}</p></Td>}
-                  <Td>{fmtDateId(s.periodStart)} – {fmtDateId(s.periodEnd)}</Td>
-                  <Td>{fmtDateId(s.paymentDate)}</Td>
-                  <Td right className="font-semibold text-slate-900">{idr(s.record.net)}</Td>
-                  <Td><SlipStatus /></Td>
-                  <Td right><Button size="sm" variant="secondary" icon={<Eye className="h-3.5 w-3.5" />} onClick={() => setOpen(s)}>Lihat</Button></Td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
+          <>
+            <Table>
+              <thead><tr><Th>No. Slip</Th>{all && <Th>Karyawan</Th>}<Th>Periode</Th><Th>Tgl Bayar</Th><Th right>Gaji Bersih</Th><Th>Status</Th><Th /></tr></thead>
+              <tbody>
+                {slipPg.sliced.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50">
+                    <Td className="font-mono text-xs">{s.slipNo}</Td>
+                    {all && <Td><p className="font-medium text-slate-900">{s.record.employeeName}</p><p className="text-xs text-slate-500">{s.record.employeeCode}</p></Td>}
+                    <Td>{fmtDateId(s.periodStart)} – {fmtDateId(s.periodEnd)}</Td>
+                    <Td>{fmtDateId(s.paymentDate)}</Td>
+                    <Td right className="font-semibold text-slate-900">{idr(s.record.net)}</Td>
+                    <Td><SlipStatus /></Td>
+                    <Td right><Button size="sm" variant="secondary" icon={<Eye className="h-3.5 w-3.5" />} onClick={() => setOpen(s)}>Lihat</Button></Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+            <Pagination page={slipPg.page} total={slipPg.total} pageSize={slipPg.pageSize} onChange={slipPg.setPage} />
+          </>
         )}
       </Card>
       {open && <SlipModal slip={open} onClose={() => setOpen(null)} />}

@@ -337,6 +337,33 @@ export interface LeaveRequest {
 // ---------- Lembur ----------
 export type OvertimeVerification = 'NONE' | 'AWAITING' | 'VERIFIED' | 'REJECTED';
 
+export type OvertimeAttendanceStatus =
+  | 'MENUNGGU_ABSENSI'
+  | 'HADIR_LEMBUR'
+  | 'TIDAK_HADIR_LEMBUR'
+  | 'TERLAMBAT_LEMBUR'
+  | 'BELUM_TAP_PULANG'
+  | 'LEMBUR_SELESAI'
+  | 'PERLU_PEMERIKSAAN';
+
+export interface OvertimeScheduleWindow {
+  date: string;
+  checkInStart: string; // ISO WIB
+  checkInEnd: string; // ISO WIB
+  checkOutStart: string; // ISO WIB
+  checkOutEnd: string; // ISO WIB
+}
+
+export interface OvertimeManualOverride {
+  actualStart?: string | null;
+  actualEnd?: string | null;
+  status?: OvertimeAttendanceStatus | null;
+  reason: string;
+  by: string;
+  byName: string;
+  at: string;
+}
+
 export interface OvertimeRequest {
   id: string;
   requestNo: string;
@@ -357,6 +384,12 @@ export interface OvertimeRequest {
   decidedAt?: string | null;
   decisionNote?: string | null;
   verification: OvertimeVerification;
+  overtimeSchedule?: OvertimeScheduleWindow | null;
+  attendanceStatus?: OvertimeAttendanceStatus | null;
+  attendanceNote?: string | null;
+  outOfRangeTaps?: string[] | null;
+  attendanceEvaluatedAt?: string | null;
+  manualOverride?: OvertimeManualOverride | null;
   actualStart?: string | null;
   actualEnd?: string | null;
   actualMinutes?: number | null;

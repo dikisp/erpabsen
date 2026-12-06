@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Plus, ShieldCheck, X } from 'lucide-react';
-import type { OvertimeRequest } from '../types';
+import { Check, Pencil, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import type { OvertimeAttendanceStatus, OvertimeRequest } from '../types';
 import { getDayType } from '../engine/AttendanceEngine';
-import { calculateOvertime, overtimeLimitWarnings, payableMinutes } from '../engine/OvertimeEngine';
+import { OVERTIME_ATTENDANCE_META, calculateOvertime, overtimeLimitWarnings, payableMinutes, type OvertimeAttendanceEvaluation } from '../engine/OvertimeEngine';
 import { wageOn } from '../engine/PayrollEngine';
-import { formatDuration, todayWib } from '../engine/dateUtils';
-import { createOvertime, decideOvertime, loadActualOvertime, plannedMinutesOf, verifyOvertime } from '../services/overtimeService';
+import { formatDuration, toWib, todayWib } from '../engine/dateUtils';
+import { correctOvertimeAttendance, createOvertime, decideOvertime, loadActualOvertime, plannedMinutesOf, syncOvertimeAttendance, verifyOvertime } from '../services/overtimeService';
 import { COL } from '../services/db';
 import { fmtDateId, fmtTime, idr } from '../utils/format';
 import { useHr, useScoped } from '../hooks/HrProvider';
 import { EmployeeSelect, HistoryTimeline, OvertimeStateBadge } from '../components/shared';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Spinner, Table, Tabs, Td, Textarea, Th, useAction, useToast } from '@/components/ui';
+import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Spinner, Table, Tabs, Td, Textarea, Th, useAction, usePagination, useToast } from '@/components/ui';
 
 type Tab = 'ALL' | 'PENDING' | 'VERIFY' | 'VERIFIED' | 'REJECTED';
 
@@ -21,7 +21,9 @@ export default function OvertimePage() {
   const [form, setForm] = useState(false);
   const [decide, setDecide] = useState<{ r: OvertimeRequest; d: 'APPROVED' | 'REJECTED' } | null>(null);
   const [verify, setVerify] = useState<OvertimeRequest | null>(null);
+  const [correct, setCorrect] = useState<OvertimeRequest | null>(null);
   const [detail, setDetail] = useState<OvertimeRequest | null>(null);
+  const { busy: syncBusy, run: runSync } = useAction();
   const sorted = useMemo(() => [...data].sort((a, b) => b.date.localeCompare(a.date) || b.requestNo.localeCompare(a.requestNo)), [data]);
   const f: Record<Tab, (r: OvertimeRequest) => boolean> = {
     ALL: () => true,
@@ -31,6 +33,7 @@ export default function OvertimePage() {
     REJECTED: (r) => r.status === 'REJECTED' || r.verification === 'REJECTED',
   };
   const list = sorted.filter(f[tab]);
+  const pg = usePagination(list, 10);
   const showPay = can('employee.wage');
   const estimate = (r: OvertimeRequest) => {
     const emp = employeeById.get(r.employeeId);
@@ -41,45 +44,84 @@ export default function OvertimePage() {
 
   return (
     <>
-      <PageHeader title="Lembur" subtitle="Alur: pengajuan → persetujuan Owner → fingerprint Overtime Start/End → verifikasi Admin → hitung otomatis → payroll mingguan." actions={can('overtime.request') && <Button icon={<Plus className="h-4 w-4" />} onClick={() => setForm(true)}>Ajukan Lembur</Button>} />
-      <Alert tone="info" className="mb-4">Pulang lewat jam 21.00 <b>tidak otomatis lembur</b>. Hanya lembur yang disetujui Owner <i>dan</i> memiliki fingerprint Overtime Start &amp; End yang diverifikasi Admin yang masuk payroll.</Alert>
+      <PageHeader
+        title="Lembur"
+        subtitle="Alur: pengajuan → persetujuan Owner (membentuk jadwal absensi lembur) → fingerprint masuk & pulang → verifikasi Admin/Owner → payroll."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {can('overtime.verify') && (
+              <Button variant="secondary" icon={<RefreshCw className="h-4 w-4" />} loading={syncBusy} onClick={() => runSync(() => syncOvertimeAttendance(user, data), 'Absensi lembur disinkronkan dari log fingerprint')}>
+                Sinkronkan Absensi
+              </Button>
+            )}
+            {can('overtime.request') && <Button icon={<Plus className="h-4 w-4" />} onClick={() => setForm(true)}>Ajukan Lembur</Button>}
+          </div>
+        }
+      />
+      <Alert tone="info" className="mb-4">Pulang lewat jam 21.00 <b>tidak otomatis lembur</b>. Hanya pengajuan yang disetujui Owner yang membentuk jadwal absensi lembur (rentang masuk 30 menit sejak jam mulai; tap pulang valid setelah jam selesai lembur).</Alert>
       <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: 'ALL', label: 'Semua' }, { key: 'PENDING', label: 'Menunggu Persetujuan', count: data.filter(f.PENDING).length }, { key: 'VERIFY', label: 'Menunggu Verifikasi', count: data.filter(f.VERIFY).length }, { key: 'VERIFIED', label: 'Terverifikasi' }, { key: 'REJECTED', label: 'Ditolak' }]} />
       <Card pad={false}>
         {loading ? <Spinner /> : list.length === 0 ? <EmptyState title="Tidak ada data lembur" hint="Pengajuan lembur akan tampil di sini." /> : (
-          <Table className="min-w-[820px]">
-            <thead><tr><Th>No.</Th><Th>Karyawan</Th><Th>Tanggal</Th><Th>Rencana</Th><Th>Aktual (FP)</Th>{showPay && <Th right>Estimasi</Th>}<Th>Status</Th><Th /></tr></thead>
-            <tbody>
-              {list.map((r) => {
-                const est = estimate(r);
-                return (
-                  <tr key={r.id} className="hover:bg-slate-50">
-                    <Td className="font-mono text-xs">{r.requestNo}</Td>
-                    <Td><p className="font-medium text-slate-900">{r.employeeName}</p><p className="text-xs text-slate-500">oleh {r.requestedByName}</p></Td>
-                    <Td>{fmtDateId(r.date, true)}</Td>
-                    <Td>{r.plannedStart}–{r.plannedEnd}<p className="text-xs text-slate-500">{formatDuration(r.plannedMinutes)}</p></Td>
-                    <Td>{r.verification === 'VERIFIED' || r.actualStart ? <>{fmtTime(r.actualStart)}–{fmtTime(r.actualEnd)}<p className="text-xs text-emerald-700">dibayar {formatDuration(r.verifiedMinutes ?? 0)}</p></> : <span className="text-slate-300">—</span>}</Td>
-                    {showPay && <Td right>{est ? <span title={est.basis}>{idr(est.total)}</span> : '—'}</Td>}
-                    <Td><OvertimeStateBadge r={r} /></Td>
-                    <Td right>
-                      <div className="flex justify-end gap-1.5">
-                        {r.status === 'PENDING' && can('overtime.approve') && <>
-                          <Button size="sm" variant="success" icon={<Check className="h-3.5 w-3.5" />} onClick={() => setDecide({ r, d: 'APPROVED' })}>Setujui</Button>
-                          <Button size="sm" variant="secondary" icon={<X className="h-3.5 w-3.5" />} onClick={() => setDecide({ r, d: 'REJECTED' })}>Tolak</Button>
-                        </>}
-                        {r.status === 'APPROVED' && r.verification !== 'VERIFIED' && can('overtime.verify') && <Button size="sm" icon={<ShieldCheck className="h-3.5 w-3.5" />} onClick={() => setVerify(r)}>Verifikasi</Button>}
-                        <Button size="sm" variant="ghost" onClick={() => setDetail(r)}>Detail</Button>
-                      </div>
-                    </Td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Table>
+          <>
+            <Table className="min-w-[960px]">
+              <thead><tr><Th>No.</Th><Th>Karyawan</Th><Th>Tanggal</Th><Th>Diajukan</Th><Th>Aktual (Masuk–Pulang)</Th><Th>Kehadiran Lembur</Th>{showPay && <Th right>Estimasi</Th>}<Th>Persetujuan</Th><Th /></tr></thead>
+              <tbody>
+                {pg.sliced.map((r) => {
+                  const est = estimate(r);
+                  const attMeta = r.attendanceStatus ? OVERTIME_ATTENDANCE_META[r.attendanceStatus] : null;
+                  const actMin = r.verification === 'VERIFIED' ? (r.verifiedMinutes ?? r.actualMinutes ?? 0) : (r.actualMinutes ?? 0);
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50">
+                      <Td className="font-mono text-xs">{r.requestNo}</Td>
+                      <Td><p className="font-medium text-slate-900">{r.employeeName}</p><p className="text-xs text-slate-500">oleh {r.requestedByName}</p></Td>
+                      <Td>{fmtDateId(r.date, true)}</Td>
+                      <Td>{r.plannedStart}–{r.plannedEnd}<p className="text-xs text-slate-500">{formatDuration(r.plannedMinutes)}</p></Td>
+                      <Td>
+                        {r.actualStart || r.actualEnd ? (
+                          <>
+                            <span>{r.actualStart ? fmtTime(r.actualStart) : '—'}–{r.actualEnd ? fmtTime(r.actualEnd) : '—'}</span>
+                            <p className="text-xs text-emerald-700">{actMin > 0 ? `${formatDuration(actMin)}${r.verification === 'VERIFIED' ? ' (dibayar)' : ''}` : 'Belum lengkap'}</p>
+                          </>
+                        ) : <span className="text-slate-300">—</span>}
+                      </Td>
+                      <Td>
+                        {attMeta ? (
+                          <div>
+                            <Badge tone={attMeta.tone}>{attMeta.label}</Badge>
+                            {r.attendanceNote && <p className="mt-0.5 max-w-[200px] truncate text-[11px] text-slate-500" title={r.attendanceNote}>{r.attendanceNote}</p>}
+                          </div>
+                        ) : <span className="text-xs text-slate-400">{r.status === 'PENDING' ? 'Menunggu Owner' : '—'}</span>}
+                      </Td>
+                      {showPay && <Td right>{est ? <span title={est.basis}>{idr(est.total)}</span> : '—'}</Td>}
+                      <Td><OvertimeStateBadge r={r} /></Td>
+                      <Td right>
+                        <div className="flex justify-end gap-1.5">
+                          {r.status === 'PENDING' && can('overtime.approve') && <>
+                            <Button size="sm" variant="success" icon={<Check className="h-3.5 w-3.5" />} onClick={() => setDecide({ r, d: 'APPROVED' })}>Setujui</Button>
+                            <Button size="sm" variant="secondary" icon={<X className="h-3.5 w-3.5" />} onClick={() => setDecide({ r, d: 'REJECTED' })}>Tolak</Button>
+                          </>}
+                          {r.status === 'APPROVED' && r.verification !== 'VERIFIED' && can('overtime.verify') && (
+                            <>
+                              <Button size="sm" variant="ghost" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setCorrect(r)} title="Koreksi manual absensi lembur" />
+                              <Button size="sm" icon={<ShieldCheck className="h-3.5 w-3.5" />} onClick={() => setVerify(r)}>Verifikasi</Button>
+                            </>
+                          )}
+                          <Button size="sm" variant="ghost" onClick={() => setDetail(r)}>Detail</Button>
+                        </div>
+                      </Td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Table>
+            <Pagination page={pg.page} total={pg.total} pageSize={pg.pageSize} onChange={pg.setPage} />
+          </>
         )}
       </Card>
       {form && <OvertimeForm existing={data} onClose={() => setForm(false)} />}
       {decide && <DecideModal {...decide} onClose={() => setDecide(null)} />}
       {verify && <VerifyModal req={verify} onClose={() => setVerify(null)} />}
+      {correct && <CorrectOvertimeModal req={correct} onClose={() => setCorrect(null)} />}
       <Modal open={!!detail} onClose={() => setDetail(null)} title="Detail Lembur" subtitle={detail ? `${detail.requestNo} · ${detail.employeeName}` : ''}>
         {detail && (
           <div className="space-y-4 text-sm">
@@ -150,14 +192,15 @@ function DecideModal({ r, d, onClose }: { r: OvertimeRequest; d: 'APPROVED' | 'R
 
 function VerifyModal({ req, onClose }: { req: OvertimeRequest; onClose: () => void }) {
   const { user, settings } = useHr();
-  const [actual, setActual] = useState<{ otStart: string | null; otEnd: string | null; otMinutes: number } | null>(null);
+  const [actual, setActual] = useState<{ otStart: string | null; otEnd: string | null; otMinutes: number; evaluation?: OvertimeAttendanceEvaluation } | null>(null);
   const [minutes, setMinutes] = useState('');
   const [note, setNote] = useState('');
   const { busy, run } = useAction();
   useEffect(() => {
     loadActualOvertime(req, user).then((a) => { setActual(a); setMinutes(String(Math.min(a.otMinutes, req.plannedMinutes))); }).catch(() => setActual({ otStart: null, otEnd: null, otMinutes: 0 }));
   }, [req, user]);
-  const complete = !!actual?.otStart && !!actual?.otEnd;
+  const complete = !!actual?.otStart && !!actual?.otEnd && actual.otMinutes > 0;
+  const attMeta = actual?.evaluation?.attendanceStatus ? OVERTIME_ATTENDANCE_META[actual.evaluation.attendanceStatus] : null;
   return (
     <Modal open onClose={onClose} title="Verifikasi Durasi Lembur" subtitle={`${req.employeeName} · ${fmtDateId(req.date)} · ${req.requestNo}`}
       footer={<>
@@ -169,18 +212,71 @@ function VerifyModal({ req, onClose }: { req: OvertimeRequest; onClose: () => vo
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">Disetujui Owner</p><p className="font-semibold">{req.plannedStart}–{req.plannedEnd}</p><p className="text-xs text-slate-500">{formatDuration(req.plannedMinutes)}</p></div>
-            <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">Fingerprint aktual</p><p className="font-semibold">{actual.otStart ? fmtTime(actual.otStart) : '—'}–{actual.otEnd ? fmtTime(actual.otEnd) : '—'}</p><p className="text-xs text-slate-500">{formatDuration(actual.otMinutes)}</p></div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <div className="flex items-center justify-between gap-1"><p className="text-xs text-slate-500">Absensi aktual</p>{attMeta && <Badge tone={attMeta.tone}>{attMeta.label}</Badge>}</div>
+              <p className="font-semibold">{actual.otStart ? fmtTime(actual.otStart) : '—'}–{actual.otEnd ? fmtTime(actual.otEnd) : '—'}</p>
+              <p className="text-xs text-slate-500">{formatDuration(actual.otMinutes)}</p>
+            </div>
           </div>
-          {!complete && <Alert tone="warning">Overtime Start dan/atau Overtime End belum tercatat. Minta karyawan melapor, atau Admin dapat memasukkan log manual / koreksi absensi, lalu buka ulang dialog ini.</Alert>}
+          {!complete && <Alert tone="warning">{actual.evaluation?.note || 'Absensi lembur belum lengkap. Gunakan tombol Koreksi (ikon pensil) jika ada tap di luar rentang atau lupa tap, lalu buka ulang dialog ini.'}</Alert>}
           {complete && (
             <>
-              <Field label="Durasi dibayar (menit)" hint={`Maks. ${actual.otMinutes} menit (fingerprint). Dibayar maksimal ${req.plannedMinutes} menit (disetujui); minimum ${settings.overtime.minMinutes} menit.`}><Input type="number" min={1} max={actual.otMinutes} value={minutes} onChange={(e) => setMinutes(e.target.value)} /></Field>
+              <Field label="Durasi dibayar (menit)" hint={`Maks. ${actual.otMinutes} menit (aktual). Dibayar maksimal ${req.plannedMinutes} menit (disetujui); minimum ${settings.overtime.minMinutes} menit.`}><Input type="number" min={1} max={actual.otMinutes} value={minutes} onChange={(e) => setMinutes(e.target.value)} /></Field>
               {Number(minutes) > req.plannedMinutes && <Alert tone="warning">Melebihi durasi yang disetujui — kelebihan {formatDuration(Number(minutes) - req.plannedMinutes)} tidak akan dibayar (kebijakan batas persetujuan aktif).</Alert>}
             </>
           )}
-          <Field label="Catatan verifikasi" required><Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Mis. sesuai log fingerprint OT Start/End" /></Field>
+          <Field label="Catatan verifikasi" required><Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Mis. sesuai log fingerprint masuk & pulang lembur" /></Field>
         </div>
       )}
+    </Modal>
+  );
+}
+
+function CorrectOvertimeModal({ req, onClose }: { req: OvertimeRequest; onClose: () => void }) {
+  const { user } = useHr();
+  const [actualStart, setActualStart] = useState(req.actualStart ? toWib(req.actualStart).time : req.plannedStart);
+  const [actualEnd, setActualEnd] = useState(req.actualEnd ? toWib(req.actualEnd).time : req.plannedEnd);
+  const [status, setStatus] = useState<OvertimeAttendanceStatus>(req.attendanceStatus ?? 'LEMBUR_SELESAI');
+  const [reason, setReason] = useState('');
+  const { busy, run } = useAction();
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="sm"
+      title="Koreksi Absensi Lembur"
+      subtitle={`${req.employeeName} · ${fmtDateId(req.date)} · ${req.requestNo}`}
+      footer={<>
+        <Button variant="secondary" onClick={onClose}>Batal</Button>
+        <Button loading={busy} onClick={async () => {
+          const ok = await run(() => correctOvertimeAttendance(user, req, {
+            actualStart: actualStart || null,
+            actualEnd: actualEnd || null,
+            status,
+            reason,
+          }).then(() => true), 'Koreksi absensi lembur disimpan & dicatat di audit log');
+          if (ok) onClose();
+        }}>Simpan Koreksi</Button>
+      </>}
+    >
+      <div className="space-y-3">
+        {req.attendanceNote && <Alert tone="info">{req.attendanceNote}</Alert>}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Jam masuk lembur (WIB)"><Input type="time" value={actualStart} onChange={(e) => setActualStart(e.target.value)} /></Field>
+          <Field label="Jam pulang lembur (WIB)"><Input type="time" value={actualEnd} onChange={(e) => setActualEnd(e.target.value)} /></Field>
+        </div>
+        <Field label="Status kehadiran lembur">
+          <Select value={status} onChange={(e) => setStatus(e.target.value as OvertimeAttendanceStatus)}>
+            {(Object.keys(OVERTIME_ATTENDANCE_META) as OvertimeAttendanceStatus[]).map((k) => (
+              <option key={k} value={k}>{OVERTIME_ATTENDANCE_META[k].label}</option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Alasan koreksi" required hint="Minimal 5 karakter (dicatat permanen di audit trail).">
+          <Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Mis. karyawan tap pukul 20:45 karena tugas lapangan" />
+        </Field>
+      </div>
     </Modal>
   );
 }

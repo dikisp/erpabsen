@@ -120,10 +120,15 @@ service cloud.firestore {
     match /attendance_corrections/{id} {
       allow read: if hasProfile() && (isHr() || inMyDept(resource.data) || ownsRow(resource.data));
       allow create: if hasProfile()
-        && (isHr() || inMyDept(request.resource.data) || ownsRow(request.resource.data))
-        && request.resource.data.status == 'PENDING'
         && request.resource.data.requestedBy == request.auth.uid
-        && request.resource.data.reason is string && request.resource.data.reason.size() >= 5;
+        && request.resource.data.reason is string && request.resource.data.reason.size() >= 5
+        && (
+          ((isHr() || inMyDept(request.resource.data) || ownsRow(request.resource.data))
+            && request.resource.data.status == 'PENDING')
+          || (isHr()
+            && request.resource.data.status == 'APPROVED'
+            && request.resource.data.decidedBy == request.auth.uid)
+        );
       allow update: if isHr() && isPending() && notSelfApproval()
         && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt', 'decisionNote', 'history', 'updatedAt'])
         && request.resource.data.status in ['APPROVED', 'REJECTED'];
@@ -181,12 +186,12 @@ service cloud.firestore {
         && isDate(request.resource.data.date);
       // Persetujuan: HANYA Owner
       allow update: if (isOwner() && isPending()
-                        && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt', 'decisionNote', 'verification', 'history', 'updatedAt'])
+                        && changedOnly(['status', 'decidedBy', 'decidedByName', 'decidedAt', 'decisionNote', 'verification', 'overtimeSchedule', 'attendanceStatus', 'attendanceNote', 'history', 'updatedAt'])
                         && request.resource.data.status in ['APPROVED', 'REJECTED'])
-      // Verifikasi durasi: Admin/Owner — hanya setelah disetujui Owner
+      // Evaluasi absensi lembur, koreksi manual, & verifikasi durasi: Admin/Owner — hanya setelah disetujui Owner
                     || (isHr() && resource.data.status == 'APPROVED'
-                        && changedOnly(['verification', 'actualStart', 'actualEnd', 'actualMinutes', 'verifiedMinutes', 'verifiedBy', 'verifiedByName', 'verifiedAt', 'verifyNote', 'history', 'updatedAt'])
-                        && request.resource.data.verification in ['VERIFIED', 'REJECTED'])
+                        && changedOnly(['verification', 'overtimeSchedule', 'attendanceStatus', 'attendanceNote', 'outOfRangeTaps', 'attendanceEvaluatedAt', 'manualOverride', 'actualStart', 'actualEnd', 'actualMinutes', 'verifiedMinutes', 'verifiedBy', 'verifiedByName', 'verifiedAt', 'verifyNote', 'history', 'updatedAt'])
+                        && request.resource.data.verification in ['AWAITING', 'VERIFIED', 'REJECTED'])
       // Tautkan/lepas payrollRunId saat hitung payroll (mode klien tanpa Cloud Functions)
                     || (isHr() && changedOnly(['payrollRunId']));
       allow delete: if false;

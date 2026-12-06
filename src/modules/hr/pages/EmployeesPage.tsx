@@ -8,7 +8,7 @@ import { changeWage, createEmployee, setEmployeeActive, updateEmployee } from '.
 import { buildPortalUrl, ensureAllEmployeePortals, getOrCreatePortal, regeneratePortal, revokePortal, type EmployeePortal } from '../services/portalService';
 import { useHr } from '../hooks/HrProvider';
 import { FileInput, KeyVal, SearchInput, SectionTitle } from '../components/shared';
-import { Alert, Avatar, Badge, Button, Card, Drawer, EmptyState, Field, Input, Modal, PageHeader, Select, Table, Td, Textarea, Th, useAction } from '@/components/ui';
+import { Alert, Avatar, Badge, Button, Card, Drawer, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Table, Td, Textarea, Th, useAction, usePagination } from '@/components/ui';
 import { todayWib } from '../engine/dateUtils';
 
 interface FormState {
@@ -48,6 +48,7 @@ export default function EmployeesPage() {
       (e) => (status === 'all' || (status === 'active') === e.active) && (!dept || e.departmentId === dept) && (!s || [e.fullName, e.code, e.position, e.fingerprintId, e.phone].some((x) => x?.toLowerCase().includes(s))),
     );
   }, [employees, q, dept, status]);
+  const empPg = usePagination(list, 10);
   const detail = employees.find((e) => e.id === detailId) ?? null;
 
   return (
@@ -84,7 +85,7 @@ export default function EmployeesPage() {
               <Table>
                 <thead><tr><Th>Karyawan</Th><Th>Jabatan</Th><Th>Departemen</Th><Th>Mulai Kerja</Th><Th>ID Fingerprint</Th>{showWage && <Th right>Upah Harian</Th>}<Th>Status</Th><Th /></tr></thead>
                 <tbody>
-                  {list.map((e) => (
+                  {empPg.sliced.map((e) => (
                     <tr key={e.id} className="cursor-pointer hover:bg-slate-50" onClick={() => setDetailId(e.id)}>
                       <Td><div className="flex items-center gap-3"><Avatar name={e.fullName} src={e.photoUrl} /><div><p className="font-medium text-slate-900">{e.fullName}</p><p className="text-xs text-slate-500">{e.code}</p></div></div></Td>
                       <Td>{e.position}</Td>
@@ -100,7 +101,7 @@ export default function EmployeesPage() {
               </Table>
             </div>
             <ul className="divide-y divide-slate-100 md:hidden">
-              {list.map((e) => (
+              {empPg.sliced.map((e) => (
                 <li key={e.id} className="flex items-center gap-3 p-3 active:bg-slate-50" onClick={() => setDetailId(e.id)}>
                   <Avatar name={e.fullName} src={e.photoUrl} size={42} />
                   <div className="min-w-0 flex-1">
@@ -111,6 +112,7 @@ export default function EmployeesPage() {
                 </li>
               ))}
             </ul>
+            <Pagination page={empPg.page} total={empPg.total} pageSize={empPg.pageSize} onChange={empPg.setPage} />
           </>
         )}
       </Card>

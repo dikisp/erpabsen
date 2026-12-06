@@ -9,7 +9,7 @@ import { COL } from '../services/db';
 import { fmtDateId, idr } from '../utils/format';
 import { useHr, useScoped } from '../hooks/HrProvider';
 import { EmployeeSelect, FileInput, HistoryTimeline, PeriodNav } from '../components/shared';
-import { Alert, ApprovalBadge, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Table, Tabs, Td, Textarea, Th, useAction } from '@/components/ui';
+import { Alert, ApprovalBadge, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Spinner, Table, Tabs, Td, Textarea, Th, useAction, usePagination } from '@/components/ui';
 import { cn } from '@/utils/cn';
 
 type Tab = 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' | 'CALENDAR';
@@ -24,7 +24,8 @@ export default function LeavePage() {
   const [decide, setDecide] = useState<LeaveRequest | null>(null);
   const [detail, setDetail] = useState<LeaveRequest | null>(null);
   const sorted = useMemo(() => [...data].sort((a, b) => b.startDate.localeCompare(a.startDate)), [data]);
-  const list = tab === 'ALL' || tab === 'CALENDAR' ? sorted : sorted.filter((l) => l.status === tab);
+  const list = useMemo(() => (tab === 'ALL' || tab === 'CALENDAR' ? sorted : sorted.filter((l) => l.status === tab)), [sorted, tab]);
+  const pg = usePagination(list, 10);
   const personal = user.role === 'EMPLOYEE';
 
   return (
@@ -34,28 +35,31 @@ export default function LeavePage() {
       {tab === 'CALENDAR' ? <LeaveCalendar data={data} /> : (
         <Card pad={false}>
           {loading ? <Spinner /> : list.length === 0 ? <EmptyState title="Tidak ada pengajuan" hint="Pengajuan izin, sakit, dan cuti akan tampil di sini." /> : (
-            <Table className="min-w-[760px]">
-              <thead><tr><Th>Karyawan</Th><Th>Jenis</Th><Th>Tanggal</Th><Th className="text-center">Hari Kerja</Th><Th className="text-center">Hak Upah</Th><Th>Bukti</Th><Th>Status</Th><Th /></tr></thead>
-              <tbody>
-                {list.map((l) => (
-                  <tr key={l.id} className="hover:bg-slate-50">
-                    <Td><p className="font-medium text-slate-900">{l.employeeName}</p><p className="text-xs text-slate-500">{l.employeeId}</p></Td>
-                    <Td><Badge tone={TYPE_TONE[l.type]}>{TYPE_LABEL[l.type]}</Badge><p className="mt-0.5 text-xs text-slate-500">{leaveDef(l.subType).label}</p></Td>
-                    <Td>{l.startDate === l.endDate ? fmtDateId(l.startDate) : `${fmtDateId(l.startDate)} – ${fmtDateId(l.endDate)}`}</Td>
-                    <Td className="text-center">{l.workingDays}</Td>
-                    <Td className="text-center">{l.status === 'APPROVED' ? <span className={l.paidDays === l.workingDays ? 'font-medium text-emerald-700' : 'font-medium text-amber-700'}>{l.paidDays} hari</span> : '—'}</Td>
-                    <Td>{l.attachmentUrl ? <a href={l.attachmentUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-sky-700 hover:underline"><ExternalLink className="h-3 w-3" />{l.attachmentName ?? 'Lihat'}</a> : <span className="text-slate-300">—</span>}</Td>
-                    <Td><ApprovalBadge status={l.status} /></Td>
-                    <Td right>
-                      <div className="flex justify-end gap-1.5">
-                        {l.status === 'PENDING' && can('leave.decide') && <Button size="sm" onClick={() => setDecide(l)}>Proses</Button>}
-                        <Button size="sm" variant="ghost" onClick={() => setDetail(l)}>Detail</Button>
-                      </div>
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
+            <>
+              <Table className="min-w-[760px]">
+                <thead><tr><Th>Karyawan</Th><Th>Jenis</Th><Th>Tanggal</Th><Th className="text-center">Hari Kerja</Th><Th className="text-center">Hak Upah</Th><Th>Bukti</Th><Th>Status</Th><Th /></tr></thead>
+                <tbody>
+                  {pg.sliced.map((l) => (
+                    <tr key={l.id} className="hover:bg-slate-50">
+                      <Td><p className="font-medium text-slate-900">{l.employeeName}</p><p className="text-xs text-slate-500">{l.employeeId}</p></Td>
+                      <Td><Badge tone={TYPE_TONE[l.type]}>{TYPE_LABEL[l.type]}</Badge><p className="mt-0.5 text-xs text-slate-500">{leaveDef(l.subType).label}</p></Td>
+                      <Td>{l.startDate === l.endDate ? fmtDateId(l.startDate) : `${fmtDateId(l.startDate)} – ${fmtDateId(l.endDate)}`}</Td>
+                      <Td className="text-center">{l.workingDays}</Td>
+                      <Td className="text-center">{l.status === 'APPROVED' ? <span className={l.paidDays === l.workingDays ? 'font-medium text-emerald-700' : 'font-medium text-amber-700'}>{l.paidDays} hari</span> : '—'}</Td>
+                      <Td>{l.attachmentUrl ? <a href={l.attachmentUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-sky-700 hover:underline"><ExternalLink className="h-3 w-3" />{l.attachmentName ?? 'Lihat'}</a> : <span className="text-slate-300">—</span>}</Td>
+                      <Td><ApprovalBadge status={l.status} /></Td>
+                      <Td right>
+                        <div className="flex justify-end gap-1.5">
+                          {l.status === 'PENDING' && can('leave.decide') && <Button size="sm" onClick={() => setDecide(l)}>Proses</Button>}
+                          <Button size="sm" variant="ghost" onClick={() => setDetail(l)}>Detail</Button>
+                        </div>
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+              <Pagination page={pg.page} total={pg.total} pageSize={pg.pageSize} onChange={pg.setPage} />
+            </>
           )}
         </Card>
       )}

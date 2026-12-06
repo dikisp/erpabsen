@@ -6,12 +6,14 @@ import type {
   EmployeeProfile,
   HrUser,
   LeaveRequest,
+  OvertimeRequest,
   PayrollRun,
   PunchType,
 } from '../types';
 import { assertCan, ForbiddenError } from '../auth/permissions';
 import { addDays, daysBetween, dowOf, hhmmToMin, mondayOf, pad2, toWib, todayWib, wibToIso } from '../engine/dateUtils';
 import { businessDate, deriveDay, getDayType, holidayMap, sameRecord } from '../engine/AttendanceEngine';
+import { evaluateOvertimeAttendance } from '../engine/OvertimeEngine';
 import { buildEventId } from '../engine/eventId';
 import { validateCorrection, validateManualPunch } from '../engine/validators';
 import { COL, SERVER_TS, db, type BatchOp, type Doc } from './db';
@@ -29,12 +31,13 @@ export async function processRange(actor: HrUser, start: string, end: string, op
   const holidays = holidayMap(cfg.holidays);
   const cut = `${pad2(cfg.settings.dayCutoffHour)}:00`;
   const today = todayWib();
-  const [profiles, logs, deletions, leaves, corrections, existing, runs] = await Promise.all([
+  const [profiles, logs, deletions, leaves, corrections, overtimes, existing, runs] = await Promise.all([
     db.list<EmployeeProfile>(COL.employees),
-    db.list<AttendanceLog>(COL.logs, [{ field: 'timestamp', op: '>=', value: wibToIso(start, cut) }, { field: 'timestamp', op: '<=', value: wibToIso(addDays(end, 1), cut) }]),
+    db.list<AttendanceLog>(COL.logs, [{ field: 'timestamp', op: '>=', value: wibToIso(addDays(start, -1), '00:00') }, { field: 'timestamp', op: '<=', value: wibToIso(addDays(end, 1), '12:00') }]),
     db.list<AttendanceLogDeletion>(COL.logDeletions),
     db.list<LeaveRequest>(COL.leaves, [{ field: 'endDate', op: '>=', value: start }]),
     db.list<AttendanceCorrection>(COL.corrections, [{ field: 'date', op: '>=', value: start }, { field: 'date', op: '<=', value: end }]),
+    db.list<OvertimeRequest>(COL.overtime, [{ field: 'date', op: '>=', value: addDays(start, -1) }, { field: 'date', op: '<=', value: end }]),
     db.list<AttendanceRecord>(COL.records, [{ field: 'date', op: '>=', value: start }, { field: 'date', op: '<=', value: end }]),
     db.list<PayrollRun>(COL.runs),
   ]);
@@ -42,18 +45,65 @@ export async function processRange(actor: HrUser, start: string, end: string, op
   const deletedKeys = new Set(deletions.map((d) => `${d.deviceId}|${d.fingerprintId}|${d.timestamp}`));
   const fpMap = new Map<string, string>();
   for (const p of profiles) if (p.fingerprintId && (p.active || !fpMap.has(p.fingerprintId))) fpMap.set(p.fingerprintId, p.id);
+
+  const validLogs = logs.filter((l) => !deletedIds.has(l.id) && !deletedKeys.has(`${l.deviceId}|${l.fingerprintId}|${l.timestamp}`));
+  const logsByEmp = new Map<string, AttendanceLog[]>();
+  for (const l of validLogs) {
+    const empId = l.employeeId ?? fpMap.get(l.fingerprintId);
+    if (!empId) continue;
+    (logsByEmp.get(empId) ?? logsByEmp.set(empId, []).get(empId)!).push({ ...l, employeeId: empId });
+  }
+
+  const lockedRuns = runs.filter((r) => r.locked);
+  const nowIso = new Date().toISOString();
+  const ops: BatchOp[] = [];
+
+  // Evaluasi pengajuan lembur disetujui Owner & kumpulkan log lembur agar tidak merusak absensi reguler / hari kerja berikutnya.
+  const claimedByOvertime = new Set<string>();
+  for (const ot of overtimes) {
+    if (ot.status !== 'APPROVED') continue;
+    if (opts.employeeIds && !opts.employeeIds.includes(ot.employeeId)) continue;
+    const ev = evaluateOvertimeAttendance({ request: ot, logs: logsByEmp.get(ot.employeeId) ?? [], nowIso });
+    for (const id of ev.claimedLogIds) claimedByOvertime.add(id);
+    if (
+      ot.verification !== 'VERIFIED' &&
+      !lockedRuns.some((r) => ot.date >= r.periodStart && ot.date <= r.periodEnd) &&
+      (ot.attendanceStatus !== ev.attendanceStatus ||
+        ot.actualStart !== ev.actualStart ||
+        ot.actualEnd !== ev.actualEnd ||
+        ot.attendanceNote !== ev.note)
+    ) {
+      ops.push({
+        op: 'set',
+        col: COL.overtime,
+        id: ot.id,
+        merge: true,
+        data: {
+          overtimeSchedule: ev.schedule,
+          attendanceStatus: ev.attendanceStatus,
+          attendanceNote: ev.note,
+          outOfRangeTaps: ev.outOfRangeTaps,
+          actualStart: ev.actualStart,
+          actualEnd: ev.actualEnd,
+          actualMinutes: ev.actualMinutes,
+          attendanceEvaluatedAt: nowIso,
+        },
+      });
+    }
+  }
+
+  const rangeMinIso = wibToIso(start, cut);
+  const rangeMaxIso = wibToIso(addDays(end, 1), cut);
   const byKey = new Map<string, AttendanceLog[]>();
-  for (const l of logs) {
-    if (deletedIds.has(l.id) || deletedKeys.has(`${l.deviceId}|${l.fingerprintId}|${l.timestamp}`)) continue;
+  for (const l of validLogs) {
+    if (claimedByOvertime.has(l.id)) continue;
+    if (l.timestamp < rangeMinIso || l.timestamp > rangeMaxIso) continue;
     const empId = l.employeeId ?? fpMap.get(l.fingerprintId);
     if (!empId) continue;
     const k = `${empId}|${businessDate(l.timestamp, cfg.settings.dayCutoffHour)}`;
     (byKey.get(k) ?? byKey.set(k, []).get(k)!).push(l);
   }
   const recMap = new Map(existing.map((r) => [r.id, r]));
-  const lockedRuns = runs.filter((r) => r.locked);
-  const nowIso = new Date().toISOString();
-  const ops: BatchOp[] = [];
   for (const emp of profiles) {
     if (opts.employeeIds && !opts.employeeIds.includes(emp.id)) continue;
     for (const date of daysBetween(start, end)) {

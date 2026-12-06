@@ -10,7 +10,7 @@ import { COL } from '../services/db';
 import { useCollection } from '../hooks/useCollection';
 import { useHr, useScoped } from '../hooks/HrProvider';
 import { AttendanceBadge, EmployeeSelect, PeriodNav, SearchInput } from '../components/shared';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, StatCard, Table, Tabs, Td, Textarea, Th, useAction } from '@/components/ui';
+import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Spinner, StatCard, Table, Tabs, Td, Textarea, Th, useAction, usePagination } from '@/components/ui';
 import { cn } from '@/utils/cn';
 
 type Tab = 'daily' | 'weekly' | 'monthly' | 'logs';
@@ -78,6 +78,7 @@ function DailyTab({ date, setDate }: { date: string; setDate: (d: string) => voi
     if (filter) return r?.status === filter;
     return true;
   });
+  const dailyPg = usePagination(shown, 10);
 
   return (
     <div className="space-y-4">
@@ -114,29 +115,32 @@ function DailyTab({ date, setDate }: { date: string; setDate: (d: string) => voi
           </Select>
         </div>
         {loading ? <Spinner /> : shown.length === 0 ? <EmptyState title="Tidak ada data" hint="Tidak ada karyawan yang cocok dengan filter." /> : (
-          <Table>
-            <thead><tr><Th>Karyawan</Th><Th>Departemen</Th><Th>Masuk</Th><Th>Pulang</Th><Th>Lembur</Th><Th>Terlambat</Th><Th>Jam Kerja</Th><Th>Status</Th><Th>Verif.</Th>{can('attendance.manage') && <Th />}</tr></thead>
-            <tbody>
-              {shown.map(({ e, r }) => (
-                <tr key={e.id} className="hover:bg-slate-50">
-                  <Td><p className="font-medium text-slate-900">{e.fullName}</p><p className="text-xs text-slate-500">{e.code}</p></Td>
-                  <Td>{deptName(e.departmentId)}</Td>
-                  <Td>{fmtTime(r?.clockIn)}</Td>
-                  <Td>{r?.clockIn && !r.clockOut && isWork ? <Badge tone="orange">belum</Badge> : fmtTime(r?.clockOut)}</Td>
-                  <Td>{r?.otStart ? `${fmtTime(r.otStart)}–${r.otEnd ? fmtTime(r.otEnd) : '…'}` : '—'}</Td>
-                  <Td>{r?.lateMinutes ? <span className="font-medium text-amber-700">{r.lateMinutes} mnt</span> : '—'}</Td>
-                  <Td>{r?.workedMinutes ? formatDuration(r.workedMinutes) : '—'}</Td>
-                  <Td>{r ? <AttendanceBadge status={r.status} /> : <Badge>{isWork ? (ended ? 'Belum diproses' : 'Belum masuk') : 'Libur'}</Badge>}</Td>
-                  <Td>{r?.verified ? <Badge tone="green">✓</Badge> : <span className="text-slate-300">—</span>}</Td>
-                  {can('attendance.manage') && (
-                    <Td right>
-                      <Button size="sm" variant="ghost" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setEditing({ e, r })} aria-label="Edit jam absensi" />
-                    </Td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </Table>
+          <>
+            <Table>
+              <thead><tr><Th>Karyawan</Th><Th>Departemen</Th><Th>Masuk</Th><Th>Pulang</Th><Th>Lembur</Th><Th>Terlambat</Th><Th>Jam Kerja</Th><Th>Status</Th><Th>Verif.</Th>{can('attendance.manage') && <Th />}</tr></thead>
+              <tbody>
+                {dailyPg.sliced.map(({ e, r }) => (
+                  <tr key={e.id} className="hover:bg-slate-50">
+                    <Td><p className="font-medium text-slate-900">{e.fullName}</p><p className="text-xs text-slate-500">{e.code}</p></Td>
+                    <Td>{deptName(e.departmentId)}</Td>
+                    <Td>{fmtTime(r?.clockIn)}</Td>
+                    <Td>{r?.clockIn && !r.clockOut && isWork ? <Badge tone="orange">belum</Badge> : fmtTime(r?.clockOut)}</Td>
+                    <Td>{r?.otStart ? `${fmtTime(r.otStart)}–${r.otEnd ? fmtTime(r.otEnd) : '…'}` : '—'}</Td>
+                    <Td>{r?.lateMinutes ? <span className="font-medium text-amber-700">{r.lateMinutes} mnt</span> : '—'}</Td>
+                    <Td>{r?.workedMinutes ? formatDuration(r.workedMinutes) : '—'}</Td>
+                    <Td>{r ? <AttendanceBadge status={r.status} /> : <Badge>{isWork ? (ended ? 'Belum diproses' : 'Belum masuk') : 'Libur'}</Badge>}</Td>
+                    <Td>{r?.verified ? <Badge tone="green">✓</Badge> : <span className="text-slate-300">—</span>}</Td>
+                    {can('attendance.manage') && (
+                      <Td right>
+                        <Button size="sm" variant="ghost" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setEditing({ e, r })} aria-label="Edit jam absensi" />
+                      </Td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+            <Pagination page={dailyPg.page} total={dailyPg.total} pageSize={dailyPg.pageSize} onChange={dailyPg.setPage} />
+          </>
         )}
       </Card>
       {editing && <EditAttendanceModal emp={editing.e} rec={editing.r} date={date} onClose={() => setEditing(null)} />}
@@ -194,6 +198,7 @@ function WeeklyTab({ date, setDate }: { date: string; setDate: (d: string) => vo
   const { busy, run } = useAction();
   const map = useMemo(() => new Map(data.map((r) => [`${r.employeeId}|${r.date}`, r])), [data]);
   const list = employees.filter((e) => dates.some((d) => activeOn(e, d)));
+  const weeklyPg = usePagination(list, 10);
   const satRecs = data.filter((r) => r.date === sat);
   const satNeed = list.filter((e) => activeOn(e, sat));
   const satVerified = satNeed.length > 0 && satNeed.every((e) => map.get(`${e.id}|${sat}`)?.verified);
@@ -223,7 +228,7 @@ function WeeklyTab({ date, setDate }: { date: string; setDate: (d: string) => vo
               </tr>
             </thead>
             <tbody>
-              {list.map((e) => {
+              {weeklyPg.sliced.map((e) => {
                 const recs = dates.map((d) => map.get(`${e.id}|${d}`)).filter(Boolean) as AttendanceRecord[];
                 const s = summarizeRecords(recs);
                 return (
@@ -252,6 +257,7 @@ function WeeklyTab({ date, setDate }: { date: string; setDate: (d: string) => vo
             </tbody>
           </Table>
         )}
+        <Pagination page={weeklyPg.page} total={weeklyPg.total} pageSize={weeklyPg.pageSize} onChange={weeklyPg.setPage} />
         <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 p-3 text-xs text-slate-500">
           {(['PRESENT', 'LATE', 'SICK', 'IZIN', 'CUTI', 'ABSENT', 'INCOMPLETE'] as const).map((s) => <span key={s} className="flex items-center gap-1.5"><span className={cn('inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-bold', TONE_BG[STATUS_META[s].tone])}>{STATUS_META[s].short}</span>{STATUS_META[s].label}</span>)}
           <span className="flex items-center gap-1.5"><span className="inline-flex h-5 w-5 items-center justify-center rounded bg-emerald-100 text-[10px] font-bold ring-1 ring-inset ring-emerald-400">H</span>Cincin hijau = terverifikasi</span>
@@ -272,44 +278,54 @@ function MonthlyTab({ month, setMonth }: { month: string; setMonth: (m: string) 
     data.forEach((r) => (m.get(r.employeeId) ?? m.set(r.employeeId, []).get(r.employeeId)!).push(r));
     return m;
   }, [data]);
+  const singleSorted = useMemo(() => [...data].sort((a, b) => b.date.localeCompare(a.date)), [data]);
+  const multiEmps = useMemo(() => employees.filter((e) => byEmp.has(e.id) || e.active), [employees, byEmp]);
+  const singlePg = usePagination(singleSorted, 10);
+  const multiPg = usePagination(multiEmps, 10);
   return (
     <div className="space-y-4">
       <PeriodNav mode="month" value={month} onChange={setMonth} max={todayWib()} />
       <Card pad={false}>
         {loading ? <Spinner /> : single ? (
-          <Table>
-            <thead><tr><Th>Tanggal</Th><Th>Masuk</Th><Th>Pulang</Th><Th>Terlambat</Th><Th>Jam kerja</Th><Th>Lembur</Th><Th>Status</Th></tr></thead>
-            <tbody>
-              {[...data].sort((a, b) => b.date.localeCompare(a.date)).map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50">
-                  <Td>{fmtDateId(r.date, true)}</Td><Td>{fmtTime(r.clockIn)}</Td><Td>{fmtTime(r.clockOut)}</Td>
-                  <Td>{r.lateMinutes ? `${r.lateMinutes} mnt` : '—'}</Td><Td>{r.workedMinutes ? formatDuration(r.workedMinutes) : '—'}</Td><Td>{r.otMinutes ? formatDuration(r.otMinutes) : '—'}</Td>
-                  <Td><AttendanceBadge status={r.status} /></Td>
-                </tr>
-              ))}
-              {data.length === 0 && <tr><Td colSpan={7}><EmptyState title="Belum ada data bulan ini" /></Td></tr>}
-            </tbody>
-          </Table>
-        ) : employees.length === 0 ? <EmptyState title="Tidak ada karyawan" /> : (
-          <Table className="min-w-[860px]">
-            <thead><tr><Th>Karyawan</Th><Th>Departemen</Th><Th className="text-center">Hari Kerja</Th><Th className="text-center">Hadir</Th><Th className="text-center">Terlambat</Th><Th className="text-center">Menit Telat</Th><Th className="text-center">Sakit</Th><Th className="text-center">Izin</Th><Th className="text-center">Cuti</Th><Th className="text-center">Alpa</Th><Th className="text-center">Jam Kerja</Th></tr></thead>
-            <tbody>
-              {employees.filter((e) => byEmp.has(e.id) || e.active).map((e) => {
-                const s = summarizeRecords(byEmp.get(e.id) ?? []);
-                return (
-                  <tr key={e.id} className="hover:bg-slate-50">
-                    <Td><p className="font-medium text-slate-900">{e.fullName}</p><p className="text-xs text-slate-500">{e.code}</p></Td>
-                    <Td>{deptName(e.departmentId)}</Td>
-                    <Td className="text-center">{s.workdays}</Td><Td className="text-center font-medium">{s.hadir}</Td>
-                    <Td className="text-center">{s.late || '—'}</Td><Td className="text-center">{s.lateMinutes || '—'}</Td>
-                    <Td className="text-center">{s.sick || '—'}</Td><Td className="text-center">{s.izin || '—'}</Td><Td className="text-center">{s.cuti || '—'}</Td>
-                    <Td className="text-center">{s.absent ? <span className="font-semibold text-red-600">{s.absent}</span> : '—'}</Td>
-                    <Td className="text-center">{s.workedMinutes ? formatDuration(s.workedMinutes) : '—'}</Td>
+          <>
+            <Table>
+              <thead><tr><Th>Tanggal</Th><Th>Masuk</Th><Th>Pulang</Th><Th>Terlambat</Th><Th>Jam kerja</Th><Th>Lembur</Th><Th>Status</Th></tr></thead>
+              <tbody>
+                {singlePg.sliced.map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50">
+                    <Td>{fmtDateId(r.date, true)}</Td><Td>{fmtTime(r.clockIn)}</Td><Td>{fmtTime(r.clockOut)}</Td>
+                    <Td>{r.lateMinutes ? `${r.lateMinutes} mnt` : '—'}</Td><Td>{r.workedMinutes ? formatDuration(r.workedMinutes) : '—'}</Td><Td>{r.otMinutes ? formatDuration(r.otMinutes) : '—'}</Td>
+                    <Td><AttendanceBadge status={r.status} /></Td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </Table>
+                ))}
+                {data.length === 0 && <tr><Td colSpan={7}><EmptyState title="Belum ada data bulan ini" /></Td></tr>}
+              </tbody>
+            </Table>
+            <Pagination page={singlePg.page} total={singlePg.total} pageSize={singlePg.pageSize} onChange={singlePg.setPage} />
+          </>
+        ) : employees.length === 0 ? <EmptyState title="Tidak ada karyawan" /> : (
+          <>
+            <Table className="min-w-[860px]">
+              <thead><tr><Th>Karyawan</Th><Th>Departemen</Th><Th className="text-center">Hari Kerja</Th><Th className="text-center">Hadir</Th><Th className="text-center">Terlambat</Th><Th className="text-center">Menit Telat</Th><Th className="text-center">Sakit</Th><Th className="text-center">Izin</Th><Th className="text-center">Cuti</Th><Th className="text-center">Alpa</Th><Th className="text-center">Jam Kerja</Th></tr></thead>
+              <tbody>
+                {multiPg.sliced.map((e) => {
+                  const s = summarizeRecords(byEmp.get(e.id) ?? []);
+                  return (
+                    <tr key={e.id} className="hover:bg-slate-50">
+                      <Td><p className="font-medium text-slate-900">{e.fullName}</p><p className="text-xs text-slate-500">{e.code}</p></Td>
+                      <Td>{deptName(e.departmentId)}</Td>
+                      <Td className="text-center">{s.workdays}</Td><Td className="text-center font-medium">{s.hadir}</Td>
+                      <Td className="text-center">{s.late || '—'}</Td><Td className="text-center">{s.lateMinutes || '—'}</Td>
+                      <Td className="text-center">{s.sick || '—'}</Td><Td className="text-center">{s.izin || '—'}</Td><Td className="text-center">{s.cuti || '—'}</Td>
+                      <Td className="text-center">{s.absent ? <span className="font-semibold text-red-600">{s.absent}</span> : '—'}</Td>
+                      <Td className="text-center">{s.workedMinutes ? formatDuration(s.workedMinutes) : '—'}</Td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Table>
+            <Pagination page={multiPg.page} total={multiPg.total} pageSize={multiPg.pageSize} onChange={multiPg.setPage} />
+          </>
         )}
       </Card>
     </div>
@@ -338,8 +354,10 @@ function LogsTab({ date, setDate }: { date: string; setDate: (d: string) => void
 
   const fp = new Map(employees.map((e) => [e.fingerprintId, e]));
   const delById = useMemo(() => new Map(deletions.map((d) => [d.eventId, d])), [deletions]);
-  const sorted = [...data].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const sorted = useMemo(() => [...data].sort((a, b) => b.timestamp.localeCompare(a.timestamp)), [data]);
   const sortedDel = useMemo(() => [...deletions].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)), [deletions]);
+  const logsPg = usePagination(sorted, 10);
+  const delPg = usePagination(sortedDel, 10);
 
   return (
     <div className="space-y-4">
@@ -347,34 +365,37 @@ function LogsTab({ date, setDate }: { date: string; setDate: (d: string) => void
       <Alert tone="info">Raw log bersifat <b>immutable</b> dan dideduplikasi dengan Event ID. Penghapusan log dilakukan secara <b>soft-delete</b> agar raw event &amp; audit trail tetap utuh serta diblokir dari sinkronisasi ulang.</Alert>
       <Card pad={false}>
         {loading ? <Spinner /> : sorted.length === 0 ? <EmptyState title="Tidak ada log pada tanggal ini" /> : (
-          <Table className="min-w-[880px]">
-            <thead><tr><Th>Waktu (WIB)</Th><Th>Karyawan</Th><Th>ID FP</Th><Th>Jenis</Th><Th>Sumber</Th><Th>Perangkat</Th><Th>Event ID</Th><Th>Status</Th>{can('attendance.manage') && <Th />}</tr></thead>
-            <tbody>
-              {sorted.map((l) => {
-                const e = employees.find((x) => x.id === l.employeeId) ?? fp.get(l.fingerprintId);
-                const del = delById.get(l.id);
-                return (
-                  <tr key={l.id} className={cn('hover:bg-slate-50', del && 'bg-red-50/40 opacity-75')}>
-                    <Td>{fmtDateTime(l.timestamp)}</Td>
-                    <Td>{e ? e.fullName : <Badge tone="amber">Tak terpetakan</Badge>}</Td>
-                    <Td>{l.fingerprintId}</Td>
-                    <Td><Badge tone={l.type.startsWith('OT') ? 'purple' : l.type === 'CLOCK_OUT' ? 'orange' : l.type === 'PUNCH' ? 'gray' : 'green'}>{LOG_LABEL[l.type]}</Badge></Td>
-                    <Td><Badge tone={l.source === 'MANUAL' ? 'amber' : 'blue'}>{l.source}</Badge>{l.note && <span className="ml-1.5 text-xs text-slate-500" title={l.note}>ⓘ</span>}</Td>
-                    <Td>{l.deviceId}</Td>
-                    <Td className="max-w-[160px] truncate font-mono text-[11px] text-slate-400">{l.id}</Td>
-                    <Td>{del ? <Badge tone="red">Dibatalkan</Badge> : <Badge tone="green">Aktif</Badge>}</Td>
-                    {can('attendance.manage') && (
-                      <Td right>
-                        {!del && (
-                          <Button size="sm" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5 text-red-600" />} onClick={() => { setDelReason(''); setDelTarget({ log: l, empName: e?.fullName ?? null }); }} aria-label="Hapus log" />
-                        )}
-                      </Td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Table>
+          <>
+            <Table className="min-w-[880px]">
+              <thead><tr><Th>Waktu (WIB)</Th><Th>Karyawan</Th><Th>ID FP</Th><Th>Jenis</Th><Th>Sumber</Th><Th>Perangkat</Th><Th>Event ID</Th><Th>Status</Th>{can('attendance.manage') && <Th />}</tr></thead>
+              <tbody>
+                {logsPg.sliced.map((l) => {
+                  const e = employees.find((x) => x.id === l.employeeId) ?? fp.get(l.fingerprintId);
+                  const del = delById.get(l.id);
+                  return (
+                    <tr key={l.id} className={cn('hover:bg-slate-50', del && 'bg-red-50/40 opacity-75')}>
+                      <Td>{fmtDateTime(l.timestamp)}</Td>
+                      <Td>{e ? e.fullName : <Badge tone="amber">Tak terpetakan</Badge>}</Td>
+                      <Td>{l.fingerprintId}</Td>
+                      <Td><Badge tone={l.type.startsWith('OT') ? 'purple' : l.type === 'CLOCK_OUT' ? 'orange' : l.type === 'PUNCH' ? 'gray' : 'green'}>{LOG_LABEL[l.type]}</Badge></Td>
+                      <Td><Badge tone={l.source === 'MANUAL' ? 'amber' : 'blue'}>{l.source}</Badge>{l.note && <span className="ml-1.5 text-xs text-slate-500" title={l.note}>ⓘ</span>}</Td>
+                      <Td>{l.deviceId}</Td>
+                      <Td className="max-w-[160px] truncate font-mono text-[11px] text-slate-400">{l.id}</Td>
+                      <Td>{del ? <Badge tone="red">Dibatalkan</Badge> : <Badge tone="green">Aktif</Badge>}</Td>
+                      {can('attendance.manage') && (
+                        <Td right>
+                          {!del && (
+                            <Button size="sm" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5 text-red-600" />} onClick={() => { setDelReason(''); setDelTarget({ log: l, empName: e?.fullName ?? null }); }} aria-label="Hapus log" />
+                          )}
+                        </Td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Table>
+            <Pagination page={logsPg.page} total={logsPg.total} pageSize={logsPg.pageSize} onChange={logsPg.setPage} />
+          </>
         )}
       </Card>
 
@@ -384,7 +405,7 @@ function LogsTab({ date, setDate }: { date: string; setDate: (d: string) => void
           <Table className="min-w-[880px]">
             <thead><tr><Th>Waktu Log</Th><Th>Karyawan / PIN</Th><Th>Alasan</Th><Th>Dihapus Oleh</Th><Th>Status Mesin</Th><Th>Respons / Keterangan</Th><Th>Konfirmasi</Th></tr></thead>
             <tbody>
-              {sortedDel.map((d) => (
+              {delPg.sliced.map((d) => (
                 <tr key={d.id} className="hover:bg-slate-50">
                   <Td className="whitespace-nowrap text-xs">{fmtDateTime(d.timestamp)}</Td>
                   <Td><p className="font-medium text-slate-900">{d.employeeName || `PIN ${d.fingerprintId}`}</p><p className="font-mono text-[11px] text-slate-400">{d.deviceId} · {d.eventId}</p></Td>
@@ -397,6 +418,7 @@ function LogsTab({ date, setDate }: { date: string; setDate: (d: string) => void
               ))}
             </tbody>
           </Table>
+          <Pagination page={delPg.page} total={delPg.total} pageSize={delPg.pageSize} onChange={delPg.setPage} />
         </Card>
       )}
 

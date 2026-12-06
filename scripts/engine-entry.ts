@@ -2,7 +2,7 @@
 // Uji unit engine murni (tanpa DB) — aturan bisnis inti HOMYPACK.
 import { DEFAULT_SCHEDULE, DEFAULT_SETTINGS } from '../src/modules/hr/constants';
 import { deriveDay, getDayType, holidayMap, checkScheduleCompliance, summarizeRecords } from '../src/modules/hr/engine/AttendanceEngine';
-import { calculateOvertime, hourlyWage, payableMinutes } from '../src/modules/hr/engine/OvertimeEngine';
+import { calculateOvertime, evaluateOvertimeAttendance, hourlyWage, payableMinutes } from '../src/modules/hr/engine/OvertimeEngine';
 import { priorContinuousSickDays, resolveLeavePay } from '../src/modules/hr/engine/LeaveEngine';
 import { calculatePayroll, wageOn } from '../src/modules/hr/engine/PayrollEngine';
 import { wibToIso, mondayOf, addDays, dowOf } from '../src/modules/hr/engine/dateUtils';
@@ -127,5 +127,72 @@ ok(calculatePayroll(base()).records[0].warnings.length === 0 && calculatePayroll
 ok(validateEmployee({ fullName: 'Al', phone: '1', position: '', departmentId: '', startDate: 'x', dailyWage: -5 }).length >= 5, 'validator karyawan menolak input buruk');
 ok(validateEmployee({ fullName: 'Budi Santoso', phone: '081234567890', position: 'Op', departmentId: 'D', startDate: '2026-01-01', dailyWage: 100000, fingerprintId: '12' }).length === 0, 'validator karyawan menerima input valid');
 ok(validateLeave({ employeeId: 'E', subType: 'SAKIT_SURAT_DOKTER', startDate: MON, endDate: MON, reason: 'demam tinggi' }).some((m) => m.includes('Bukti')), 'sakit bersurat dokter wajib lampiran');
+
+// ---------- Absensi Lembur Berdasarkan Pengajuan (Kasus 1–6) ----------
+const OT_DATE = '2026-12-06';
+const OT_NEXT = '2026-12-07';
+const otReq = (status: 'APPROVED' | 'PENDING' = 'APPROVED') => ({
+  id: 'OT-TEST',
+  requestNo: 'OT-20261206-001',
+  employeeId: 'E1',
+  employeeName: 'Tes',
+  departmentId: 'D',
+  date: OT_DATE,
+  plannedStart: '20:00',
+  plannedEnd: '23:59',
+  plannedMinutes: 239,
+  reason: 'Lembur produksi',
+  requestedBy: 'U1',
+  requestedByName: 'Tes',
+  requestedByRole: 'EMPLOYEE' as const,
+  status,
+  verification: status === 'APPROVED' ? ('AWAITING' as const) : ('NONE' as const),
+  history: [],
+});
+const pLog = (d: string, t: string, id = `L-${d}-${t}`) => log('PUNCH', d, t, id);
+const OT_AFTER = wibToIso(OT_NEXT, '01:00');
+
+const otk1 = evaluateOvertimeAttendance({
+  request: otReq('APPROVED'),
+  logs: [pLog(OT_DATE, '20:01', '1'), pLog(OT_DATE, '20:05', '2'), pLog(OT_DATE, '20:10', '3'), pLog(OT_NEXT, '00:05', '4')],
+  nowIso: OT_AFTER,
+});
+ok(otk1.attendanceStatus === 'LEMBUR_SELESAI' && otk1.actualStart === wibToIso(OT_DATE, '20:01') && otk1.actualEnd === wibToIso(OT_NEXT, '00:05') && otk1.actualMinutes === 244, 'Lembur Kasus 1: 20:01, 20:05, 20:10, 00:05 → masuk 20:01, pulang 00:05');
+
+const otk2 = evaluateOvertimeAttendance({
+  request: otReq('APPROVED'),
+  logs: [pLog(OT_DATE, '20:15', '1'), pLog(OT_DATE, '20:25', '2')],
+  nowIso: OT_AFTER,
+});
+ok(otk2.attendanceStatus === 'BELUM_TAP_PULANG' && otk2.actualStart === wibToIso(OT_DATE, '20:15') && otk2.actualEnd === null, 'Lembur Kasus 2: 20:15, 20:25 tanpa pulang → masuk 20:15, status BELUM_TAP_PULANG');
+
+const otk3 = evaluateOvertimeAttendance({
+  request: otReq('APPROVED'),
+  logs: [pLog(OT_NEXT, '00:05', '1')],
+  nowIso: OT_AFTER,
+});
+ok(otk3.attendanceStatus === 'TIDAK_HADIR_LEMBUR' && otk3.actualStart === null && otk3.actualEnd === null && otk3.claimedLogIds.includes('1'), 'Lembur Kasus 3: tanpa masuk + tap 00:05 → TIDAK_HADIR_LEMBUR (00:05 tidak jadi pulang & tidak masuk hari baru)');
+
+const otk4 = evaluateOvertimeAttendance({
+  request: otReq('APPROVED'),
+  logs: [pLog(OT_DATE, '20:45', '1')],
+  nowIso: OT_AFTER,
+});
+ok(otk4.attendanceStatus === 'PERLU_PEMERIKSAAN' && otk4.actualStart === null && otk4.actualEnd === null && otk4.outOfRangeTaps.includes('20:45'), 'Lembur Kasus 4: tap 20:45 → PERLU_PEMERIKSAAN');
+
+const otk5 = evaluateOvertimeAttendance({
+  request: otReq('APPROVED'),
+  logs: [pLog(OT_DATE, '20:10', '1'), pLog(OT_DATE, '23:59', '2'), pLog(OT_NEXT, '00:05', '3'), pLog(OT_NEXT, '00:10', '4')],
+  nowIso: OT_AFTER,
+});
+ok(otk5.attendanceStatus === 'LEMBUR_SELESAI' && otk5.actualStart === wibToIso(OT_DATE, '20:10') && otk5.actualEnd === wibToIso(OT_NEXT, '00:05'), 'Lembur Kasus 5: 20:10, 23:59, 00:05, 00:10 → masuk 20:10, pulang 00:05 (23:59 & 00:10 diabaikan)');
+
+const otk6 = evaluateOvertimeAttendance({
+  request: otReq('PENDING'),
+  logs: [pLog(OT_DATE, '20:05', '1'), pLog(OT_NEXT, '00:05', '2')],
+  nowIso: OT_AFTER,
+});
+ok(!otk6.scheduleActive && otk6.attendanceStatus === null && otk6.actualStart === null && otk6.actualEnd === null, 'Lembur Kasus 6: pengajuan belum disetujui → tidak membuat jadwal absensi lembur aktif');
+
 console.log(`\nENGINE: ${pass} lulus, ${failN} gagal`);
 process.exit(failN ? 1 : 0);

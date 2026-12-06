@@ -16,6 +16,103 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-06 21:20 (UTC+7), Antigravity
+- Permintaan: user akan melakukan push perubahan ke Git (`SEBENTAR SAYA MAU PUSH DULU KE GIT`).
+- Dikerjakan: memverifikasi `git status -s` (18 file modifikasi aman, tidak ada `.env` atau `serviceAccountKey.json` yang ikut) dan memberikan perintah `git add .`, `git commit`, `git push origin main`.
+
+### 2026-12-06 21:19 (UTC+7), Antigravity
+- Permintaan: laporan Telegram dibuat punya aturan/pengaturan di ERP agar jam kirimnya bisa diubah sewaktu-waktu.
+- Dikerjakan: merancang konfigurasi `telegram` di `hr_settings/main` (`SettingsPage.tsx`) yang dibaca langsung oleh scheduler di `bridge/x100c/server.mjs` (WIB, tanpa perlu restart VPS saat jam diubah), dan menunggu konfirmasi user untuk mulai implementasi.
+
+### 2026-12-06 21:17 (UTC+7), Antigravity
+- Permintaan: diskusi fitur laporan harian otomatis ke Telegram (`DISKUSI DULU: KALAU SETIAP HARI ADA FITUR AUTO LAPORAN KE TELEGRAM BISA ?`).
+- Dikerjakan: memetakan arsitektur paling efisien memanfaatkan VPS bridge `bridge/x100c/server.mjs` (yang sudah 24/7 online & terhubung ke Firestore via `firebase-admin` tanpa perlu Firebase Blaze) + Telegram Bot API, serta menanyakan preferensi isi laporan, jadwal kirim, dan target grup/chat ke user.
+
+### 2026-12-06 21:17 (UTC+7), Antigravity
+- Permintaan: user sedang melakukan uji coba langsung fitur absensi lembur hingga sesi lembur selesai (`OT-20261206-657`).
+- Dikerjakan: mencatat status uji coba berjalan; menunggu hasil pengujian tap pulang setelah sesi lembur berakhir.
+
+### 2026-12-06 21:12 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah pengajuan `OT-20261206-657` (status saat ini `Hadir Lembur`, masuk `21:11 WIB`) bisa diverifikasi setelah lembur selesai.
+- Dikerjakan: mengonfirmasi bahwa tombol **Verifikasi** memang sengaja aktif setelah tap pulang tercatat pasca jam selesai (`>= 23:01` WIB) dan status berubah menjadi **Lembur Selesai** (atau setelah koreksi manual HR/Owner bila lupa tap pulang).
+
+### 2026-12-06 21:09 (UTC+7), Antigravity
+- Permintaan: implementasi **Fitur Absensi Lembur Berdasarkan Pengajuan** (terintegrasi dengan pengajuan lembur disetujui Owner, raw log fingerprint X100-C/ADMS, dukungan lintas tengah malam, dashboard HR/Owner, koreksi manual + audit trail, dan payroll).
+- Dikerjakan:
+  - `src/modules/hr/types/index.ts`: menambah `OvertimeAttendanceStatus` (`MENUNGGU_ABSENSI`, `HADIR_LEMBUR`, `TIDAK_HADIR_LEMBUR`, `TERLAMBAT_LEMBUR`, `BELUM_TAP_PULANG`, `LEMBUR_SELESAI`, `PERLU_PEMERIKSAAN`), `OvertimeScheduleWindow`, `OvertimeManualOverride`, dan field snapshot evaluasi pada `OvertimeRequest`.
+  - `src/modules/hr/engine/OvertimeEngine.ts`: menambah `buildOvertimeSchedule()` (dinamis dari `plannedStart`..`plannedStart+30m`, pulang valid setelah `plannedEnd`, mendukung lewat tengah malam) dan `evaluateOvertimeAttendance()` + `OVERTIME_ATTENDANCE_META`.
+  - `src/modules/hr/services/overtimeService.ts`: `decideOvertime` membentuk `overtimeSchedule` saat `APPROVED`; `loadActualOvertime` & `syncOvertimeAttendance` mengevaluasi raw log (termasuk tap `PUNCH` generik); menambah `correctOvertimeAttendance` (koreksi manual HR/Owner dengan alasan & audit trail); `verifyOvertime` memblokir verifikasi bila masuk/pulang aktual belum lengkap.
+  - `src/modules/hr/services/attendanceService.ts`: `processRange` ikut mengevaluasi pengajuan lembur `APPROVED` dan mengecualikan `claimedLogIds` (seperti tap pulang lembur pasca tengah malam) agar tidak merusak absensi reguler hari tersebut maupun hari berikutnya.
+  - `src/modules/hr/pages/OvertimePage.tsx`: menampilkan kolom **Diajukan**, **Aktual (Masuk–Pulang)**, **Kehadiran Lembur** + keterangan, tombol **Sinkronkan Absensi**, modal **Koreksi Absensi Lembur**, dan modal **Verifikasi** berbasis evaluasi aktual.
+  - `firestore.rules`: memperbarui aturan `overtime_requests` untuk field jadwal/evaluasi/koreksi manual dan sudah di-deploy (`absensi-46b2a`).
+  - `scripts/engine-entry.ts` & `src/modules/hr/services/seed.ts`: menambah 6 uji wajib lembur (Kasus 1–6) dan menyelaraskan `seedDemo` checkout lembur pasca `plannedEnd`.
+- Verifikasi: `npm --prefix functions run sync-engine` lulus; `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 65 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`); `firebase deploy --only firestore:rules` berhasil (`Deploy complete!`).
+
+### 2026-12-06 20:54 (UTC+7), Antigravity
+- Permintaan: ubah semua input/tampilan waktu menjadi format 24 jam (tanpa AM/PM).
+- Dikerjakan:
+  - `src/components/ui.tsx`: mengganti `<input type="time">` bawaan browser (yang mengikuti locale Windows/Chrome menjadi AM/PM) di dalam komponen `Input` dengan `Time24Input` (pemilih jam `00–23` dan menit `00–59` format `HH:mm`), sehingga otomatis berlaku untuk seluruh form (Edit Absensi, Input Manual, Koreksi Absensi, Pengajuan Lembur, Portal Karyawan, Jadwal Kerja, dan Simulasi Perangkat). Format tampilan (`fmtTime`, `fmtDateTime` di `format.ts`) sudah memakai format 24 jam WIB.
+- Verifikasi: `npx tsc --noEmit` lulus (0 error).
+
+### 2026-12-06 20:52 (UTC+7), Antigravity
+- Permintaan: user sudah tap namun modal Verifikasi Durasi Lembur (`OT-20261206-711`) masih menampilkan `Fingerprint aktual: —–— (0m)`.
+- Dikerjakan: memeriksa `bridge/x100c/server.mjs` (`mapRows`, `mapStatusToType`); menjelaskan 2 penyebab utama (1) `OT_END` belum ada jika baru tap mulai, atau (2) library `zkteco-js` pada X100-C tidak selalu menyertakan field `state`/`status` (`4`/`5`) sehingga tap masuk sebagai `PUNCH` generik di tab **Log Mentah**. Menyarankan cek kolom **Jenis** di **Absensi -> Log Mentah** dan menawarkan perbaikan UX modal Verifikasi Lembur.
+
+### 2026-12-06 20:47 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah lembur di hari kerja perlu 4 kali tap (`CLOCK_IN`, `OT_START`, `CLOCK_OUT`, `OT_END`).
+- Dikerjakan: menjelaskan bahwa pada hari kerja memang membutuhkan 4 tap (2 tap reguler + 2 tap lembur) karena `OT_START`/`OT_END` terpisah dari `CLOCK_OUT` reguler di `AttendanceEngine.ts`, sedangkan di hari libur/Minggu cukup 2 tap (`OT_START` & `OT_END`).
+
+### 2026-12-06 20:43 (UTC+7), Antigravity
+- Permintaan: konfirmasi status overtime pada mesin fingerprint (`overtime sudah di aktifkan`).
+- Dikerjakan: memverifikasi `bridge/x100c/server.mjs` (`mapStatusToType`) dan `CsvImportAdapter.ts`/`HttpApiFingerprintAdapter.ts` (`mapPunchType`) — kode status ZKTeco `4`/`OT-IN` sudah dipetakan otomatis ke `OT_START` dan `5`/`OT-OUT` ke `OT_END`.
+
+### 2026-12-06 20:42 (UTC+7), Antigravity
+- Permintaan: pertanyaan jam tap untuk rencana lembur pukul 19:00–22:00 WIB agar bisa diverifikasi.
+- Dikerjakan: menjelaskan aturan `verifyOvertime` (`overtimeService.ts`) dan `classifyPunches` (`AttendanceEngine.ts`) — tap `19:00` dan `22:00` harus berstatus `OT_START` & `OT_END` (tombol Overtime In/Out di mesin atau Input Manual/Koreksi), karena tap generik `PUNCH` jam `19:00` diabaikan oleh sesi masuk/pulang dan tap `22:00` dibaca sebagai `CLOCK_OUT`.
+
+### 2026-12-06 20:40 (UTC+7), Antigravity
+- Permintaan: user bingung cara verifikasi lembur setelah pengajuan lembur disetujui Owner (`OvertimePage.tsx`).
+- Dikerjakan: memeriksa `VerifyModal` (`OvertimePage.tsx`) dan `loadActualOvertime` (`overtimeService.ts`); menjelaskan alur verifikasi saat ini (termasuk penyebab tombol Verifikasi nonaktif bila `OT_START`/`OT_END` belum tercatat dan cara mengisinya lewat **Absensi -> Input Manual**), serta menawarkan opsi menyederhanakan input jam aktual langsung di modal Verifikasi.
+
+### 2026-12-06 20:36 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah tap pukul 15:00 WIB (3 sore) masih dianggap masuk.
+- Dikerjakan: memeriksa `resolveSessionWindows` dan `classifyPunches` di `src/modules/hr/engine/AttendanceEngine.ts` dan menjelaskan hasilnya sesuai skenario (belum tap sebelumnya vs sudah tap pagi vs kustomisasi sesi di Master Jadwal Kerja).
+
+### 2026-12-06 20:34 (UTC+7), Antigravity
+- Permintaan: tambahkan juga pagination 10 data per halaman pada bagian lain yang datanya berpotensi bertambah banyak.
+- Dikerjakan: menerapkan `usePagination(..., 10)` & `<Pagination />` di:
+  - `src/modules/hr/pages/AuditPage.tsx` (tabel Audit Log, hingga 400 entri)
+  - `src/modules/hr/pages/CorrectionsPage.tsx` (tabel Koreksi Absensi)
+  - `src/modules/hr/pages/LeavePage.tsx` (tabel Pengajuan Izin, Sakit & Cuti)
+  - `src/modules/hr/pages/OvertimePage.tsx` (tabel Pengajuan & Verifikasi Lembur)
+  - `src/modules/hr/pages/DevicesPage.tsx` (tabel Daftar Pengguna di Mesin & tabel Riwayat Sinkronisasi)
+  - `src/modules/hr/pages/PayrollPage.tsx` (tabel Riwayat Payroll mingguan)
+- Verifikasi: `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 59 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
+### 2026-12-06 20:31 (UTC+7), Antigravity
+- Permintaan: tambahkan pagination maksimal 10 data per halaman di Karyawan, Absensi, Payroll Mingguan (Rincian per Karyawan), dan Slip Gaji.
+- Dikerjakan:
+  - `src/components/ui.tsx`: menambah hook `usePagination` dan komponen `Pagination` (default `pageSize = 10`, info rentang data, tombol Prev/Next & nomor halaman).
+  - `src/modules/hr/pages/EmployeesPage.tsx`: pagination 10 data untuk daftar karyawan (desktop table & mobile list).
+  - `src/modules/hr/pages/AttendancePage.tsx`: pagination 10 data untuk tab Harian, Mingguan, Bulanan (single & multi), Log Mentah, serta Histori Penghapusan Log.
+  - `src/modules/hr/pages/PayrollPage.tsx`: pagination 10 data pada tabel **Rincian per Karyawan** (baris `<tfoot>` Total tetap menampilkan total keseluruhan periode).
+  - `src/modules/hr/pages/SlipsPage.tsx`: pagination 10 data pada tabel Slip Gaji.
+- Verifikasi: `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 59 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
+### 2026-12-06 20:23 (UTC+7), Antigravity
+- Permintaan: panduan alur hitung gaji dan arti blocker `Payroll belum dapat diajukan: Absensi Sabtu 2026-12-05 belum diverifikasi Admin (0 belum diproses, 11 belum diverifikasi)`.
+- Dikerjakan: menjelaskan langkah verifikasi absensi Sabtu di `AttendancePage` (`Verifikasi Hari Ini` / `Verifikasi Absensi Sabtu`) dan alur lengkap Payroll (`DRAFT` → `REVIEW` → `APPROVED` → `PAID`) di `PayrollPage`.
+
+### 2026-12-06 20:16 (UTC+7), Antigravity
+- Permintaan: error `Missing or insufficient permissions` saat edit absensi (`editAttendanceLogTime`).
+- Dikerjakan:
+  - `firestore.rules` (collection `attendance_corrections`): mengizinkan `create` berstatus `APPROVED` khusus untuk `isHr()` (`OWNER`/`ADMIN_HR`) bila `requestedBy == request.auth.uid` dan `decidedBy == request.auth.uid` (sebelumnya hanya mengizinkan `status == 'PENDING'`, sehingga `editAttendanceLogTime` ditolak Firestore).
+- Verifikasi: `firebase deploy --only firestore:rules` ke `absensi-46b2a` berhasil (`rules file firestore.rules compiled successfully`, `Deploy complete!`).
+
+### 2026-12-06 03:55 (UTC+7), Antigravity
+- Permintaan: cara mengubah repository Git menjadi Private (`cara ubah git jadi pripate`).
+- Dikerjakan: memberikan panduan mengubah visibilitas repository GitHub (`dikisp/erpabsen`) dari Public ke Private melalui halaman Settings (Danger Zone) maupun opsi `gh` CLI.
+
 ### 2026-12-06 03:51 (UTC+7), Antigravity
 - Permintaan: panduan push proyek ke Git (`pandu push dulu ke git`).
 - Dikerjakan:

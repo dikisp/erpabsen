@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Loader2, X, XCircle, Inbox } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ChangeEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, Loader2, X, XCircle, Inbox } from 'lucide-react';
 import { cn } from '@/utils/cn';
 
 // ---------- Button ----------
@@ -171,7 +171,52 @@ export function Field({ label, hint, error, required, children, className }: { l
     </label>
   );
 }
-export const Input = ({ className, ...p }: InputHTMLAttributes<HTMLInputElement>) => <input {...p} className={cn(inputCls, className)} />;
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINS_60 = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+
+function Time24Input({ className, value, onChange, disabled, required }: Pick<InputHTMLAttributes<HTMLInputElement>, 'className' | 'value' | 'onChange' | 'disabled' | 'required'>) {
+  const str = typeof value === 'string' ? value : '';
+  const valid = /^\d{2}:\d{2}/.test(str);
+  const hh = valid ? str.slice(0, 2) : '';
+  const mm = valid ? str.slice(3, 5) : '';
+  const emit = (next: string) => onChange?.({ target: { value: next } } as ChangeEvent<HTMLInputElement>);
+  return (
+    <div className={cn(inputCls, 'flex items-center gap-1 px-2 py-1.5 tabular-nums', disabled && 'bg-slate-50 text-slate-500', className)}>
+      <select
+        aria-label="Jam (24 jam)"
+        value={hh}
+        disabled={disabled}
+        required={required}
+        onChange={(e) => {
+          const h = e.target.value;
+          emit(h ? `${h}:${mm || '00'}` : '');
+        }}
+        className="w-full cursor-pointer bg-transparent text-center text-sm focus:outline-none disabled:cursor-not-allowed"
+      >
+        <option value="">--</option>
+        {HOURS_24.map((h) => <option key={h} value={h}>{h}</option>)}
+      </select>
+      <span className="font-semibold text-slate-400">:</span>
+      <select
+        aria-label="Menit"
+        value={mm}
+        disabled={disabled}
+        required={required}
+        onChange={(e) => {
+          const m = e.target.value;
+          emit(m ? `${hh || '00'}:${m}` : '');
+        }}
+        className="w-full cursor-pointer bg-transparent text-center text-sm focus:outline-none disabled:cursor-not-allowed"
+      >
+        <option value="">--</option>
+        {MINS_60.map((m) => <option key={m} value={m}>{m}</option>)}
+      </select>
+    </div>
+  );
+}
+
+export const Input = ({ className, type, ...p }: InputHTMLAttributes<HTMLInputElement>) =>
+  type === 'time' ? <Time24Input className={className} {...p} /> : <input type={type} {...p} className={cn(inputCls, className)} />;
 export const Select = ({ className, children, ...p }: SelectHTMLAttributes<HTMLSelectElement>) => (
   <select {...p} className={cn(inputCls, 'pr-8', className)}>
     {children}
@@ -312,5 +357,79 @@ export function ConfirmModal({ open, title, message, confirmLabel = 'Ya, lanjutk
     <Modal open={open} onClose={onClose} title={title} size="sm" footer={<><Button variant="secondary" onClick={onClose}>Batal</Button><Button variant={danger ? 'danger' : 'primary'} loading={busy} onClick={onConfirm}>{confirmLabel}</Button></>}>
       <div className="text-sm text-slate-600">{message}</div>
     </Modal>
+  );
+}
+
+// ---------- Pagination ----------
+export function usePagination<T>(items: T[], pageSize = 10) {
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const sliced = useMemo(
+    () => items.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [items, safePage, pageSize],
+  );
+  return { page: safePage, setPage, totalPages, total: items.length, pageSize, sliced };
+}
+
+export function Pagination({
+  page,
+  total,
+  pageSize = 10,
+  onChange,
+  className,
+}: {
+  page: number;
+  total: number;
+  pageSize?: number;
+  onChange: (page: number) => void;
+  className?: string;
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return null;
+
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, total);
+
+  const pages: (number | '...')[] = [];
+  for (let i = 1; i <= totalPages; i++) {
+    if (i === 1 || i === totalPages || Math.abs(i - page) <= 1) {
+      pages.push(i);
+    } else if (pages[pages.length - 1] !== '...') {
+      pages.push('...');
+    }
+  }
+
+  return (
+    <div className={cn('flex flex-col gap-2 border-t border-slate-200 px-4 py-3 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between', className)}>
+      <span>
+        Menampilkan <b className="text-slate-700">{start}–{end}</b> dari <b className="text-slate-700">{total}</b> data
+      </span>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => onChange(page - 1)} aria-label="Halaman sebelumnya" icon={<ChevronLeft className="h-3.5 w-3.5" />}>
+          Prev
+        </Button>
+        {pages.map((p, idx) =>
+          p === '...' ? (
+            <span key={`dots-${idx}`} className="px-1.5 text-slate-400">…</span>
+          ) : (
+            <button
+              key={p}
+              type="button"
+              onClick={() => onChange(p)}
+              className={cn(
+                'min-w-[28px] rounded-lg px-2 py-1 text-xs font-medium transition',
+                p === page ? 'bg-navy-800 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+              )}
+            >
+              {p}
+            </button>
+          ),
+        )}
+        <Button size="sm" variant="secondary" disabled={page >= totalPages} onClick={() => onChange(page + 1)} aria-label="Halaman berikutnya">
+          Next <ChevronRight className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </div>
   );
 }

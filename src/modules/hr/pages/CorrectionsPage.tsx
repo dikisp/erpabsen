@@ -6,7 +6,7 @@ import { decideCorrection, submitCorrection } from '../services/attendanceServic
 import { COL } from '../services/db';
 import { useHr, useScoped } from '../hooks/HrProvider';
 import { EmployeeSelect, HistoryTimeline } from '../components/shared';
-import { Alert, ApprovalBadge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Spinner, Table, Tabs, Td, Textarea, Th, useAction } from '@/components/ui';
+import { Alert, ApprovalBadge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Pagination, Spinner, Table, Tabs, Td, Textarea, Th, useAction, usePagination } from '@/components/ui';
 
 type Tab = 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL';
 
@@ -19,6 +19,7 @@ export default function CorrectionsPage() {
   const [detail, setDetail] = useState<AttendanceCorrection | null>(null);
   const sorted = [...data].sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
   const list = tab === 'ALL' ? sorted : sorted.filter((c) => c.status === tab);
+  const pg = usePagination(list, 10);
   const count = (s: Tab) => (s === 'ALL' ? data.length : data.filter((c) => c.status === s).length);
 
   return (
@@ -27,30 +28,33 @@ export default function CorrectionsPage() {
       <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: 'PENDING', label: 'Menunggu', count: count('PENDING') }, { key: 'APPROVED', label: 'Disetujui' }, { key: 'REJECTED', label: 'Ditolak' }, { key: 'ALL', label: 'Semua' }]} />
       <Card pad={false}>
         {loading ? <Spinner /> : list.length === 0 ? <EmptyState title="Tidak ada koreksi" hint="Pengajuan koreksi absensi akan muncul di sini." /> : (
-          <Table>
-            <thead><tr><Th>Karyawan</Th><Th>Tanggal</Th><Th>Koreksi</Th><Th>Alasan</Th><Th>Diajukan</Th><Th>Status</Th><Th /></tr></thead>
-            <tbody>
-              {list.map((c) => (
-                <tr key={c.id} className="hover:bg-slate-50">
-                  <Td className="font-medium text-slate-900">{c.employeeName}</Td>
-                  <Td>{fmtDateId(c.date)}</Td>
-                  <Td className="text-xs">{[c.clockIn && `Masuk ${c.clockIn}`, c.clockOut && `Pulang ${c.clockOut}`, c.otStart && `OT mulai ${c.otStart}`, c.otEnd && `OT selesai ${c.otEnd}`].filter(Boolean).join(' · ')}</Td>
-                  <Td className="max-w-[240px] truncate" >{c.reason}</Td>
-                  <Td className="text-xs text-slate-500">{c.requestedByName}<br />{fmtDateTime(c.createdAt)}</Td>
-                  <Td><ApprovalBadge status={c.status} /></Td>
-                  <Td right>
-                    <div className="flex justify-end gap-1.5">
-                      {c.status === 'PENDING' && can('correction.decide') && <>
-                        <Button size="sm" variant="success" icon={<Check className="h-3.5 w-3.5" />} onClick={() => setDecide({ c, d: 'APPROVED' })}>Setujui</Button>
-                        <Button size="sm" variant="secondary" icon={<X className="h-3.5 w-3.5" />} onClick={() => setDecide({ c, d: 'REJECTED' })}>Tolak</Button>
-                      </>}
-                      <Button size="sm" variant="ghost" onClick={() => setDetail(c)}>Riwayat</Button>
-                    </div>
-                  </Td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
+          <>
+            <Table>
+              <thead><tr><Th>Karyawan</Th><Th>Tanggal</Th><Th>Koreksi</Th><Th>Alasan</Th><Th>Diajukan</Th><Th>Status</Th><Th /></tr></thead>
+              <tbody>
+                {pg.sliced.map((c) => (
+                  <tr key={c.id} className="hover:bg-slate-50">
+                    <Td className="font-medium text-slate-900">{c.employeeName}</Td>
+                    <Td>{fmtDateId(c.date)}</Td>
+                    <Td className="text-xs">{[c.clockIn && `Masuk ${c.clockIn}`, c.clockOut && `Pulang ${c.clockOut}`, c.otStart && `OT mulai ${c.otStart}`, c.otEnd && `OT selesai ${c.otEnd}`].filter(Boolean).join(' · ')}</Td>
+                    <Td className="max-w-[240px] truncate" >{c.reason}</Td>
+                    <Td className="text-xs text-slate-500">{c.requestedByName}<br />{fmtDateTime(c.createdAt)}</Td>
+                    <Td><ApprovalBadge status={c.status} /></Td>
+                    <Td right>
+                      <div className="flex justify-end gap-1.5">
+                        {c.status === 'PENDING' && can('correction.decide') && <>
+                          <Button size="sm" variant="success" icon={<Check className="h-3.5 w-3.5" />} onClick={() => setDecide({ c, d: 'APPROVED' })}>Setujui</Button>
+                          <Button size="sm" variant="secondary" icon={<X className="h-3.5 w-3.5" />} onClick={() => setDecide({ c, d: 'REJECTED' })}>Tolak</Button>
+                        </>}
+                        <Button size="sm" variant="ghost" onClick={() => setDetail(c)}>Riwayat</Button>
+                      </div>
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+            <Pagination page={pg.page} total={pg.total} pageSize={pg.pageSize} onChange={pg.setPage} />
+          </>
         )}
       </Card>
       {form && <CorrectionForm today={today} onClose={() => setForm(false)} />}

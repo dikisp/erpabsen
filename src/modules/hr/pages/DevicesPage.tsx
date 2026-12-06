@@ -14,7 +14,7 @@ import { fmtDateTime } from '../utils/format';
 import { useCollection } from '../hooks/useCollection';
 import { useHr } from '../hooks/HrProvider';
 import { EmployeeSelect } from '../components/shared';
-import { Alert, Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Table, Tabs, Td, Th, useAction } from '@/components/ui';
+import { Alert, Badge, Button, Card, Checkbox, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Spinner, Table, Tabs, Td, Th, useAction, usePagination } from '@/components/ui';
 import { assertCan } from '../auth/permissions';
 
 type Tab = 'devices' | 'users' | 'history' | 'simulate' | 'import' | 'guide';
@@ -245,6 +245,7 @@ function UserSyncTab() {
   const [linking, setLinking] = useState<DeviceUser | null>(null);
   const [linkEmpId, setLinkEmpId] = useState('');
   const { busy, run } = useAction();
+  const machinePg = usePagination(machineUsers ?? [], 10);
 
   // Deteksi duplikasi ID fingerprint pada karyawan aktif di ERP
   const dupPins = useMemo(() => {
@@ -374,10 +375,11 @@ function UserSyncTab() {
           {machineUsers.length === 0 ? (
             <EmptyState icon={<Users className="h-6 w-6" />} title="Belum ada pengguna di mesin" hint="Tambahkan pengguna langsung di mesin atau klik Dorong Karyawan ke Mesin." />
           ) : (
-            <Table>
+            <>
+              <Table>
               <thead><tr><Th>UID</Th><Th>PIN Mesin</Th><Th>Nama di Mesin</Th><Th>Profil Karyawan ERP</Th><Th /></tr></thead>
               <tbody>
-                {machineUsers.map((u) => {
+                {machinePg.sliced.map((u) => {
                   const matched = empByPin.get(u.pin) ?? [];
                   return (
                     <tr key={`${u.uid}-${u.pin}`} className="hover:bg-slate-50">
@@ -418,6 +420,8 @@ function UserSyncTab() {
                 })}
               </tbody>
             </Table>
+            <Pagination page={machinePg.page} total={machinePg.total} pageSize={machinePg.pageSize} onChange={machinePg.setPage} />
+            </>
           )}
         </Card>
       )}
@@ -452,6 +456,7 @@ function SyncHistoryTab() {
     () => data.filter((a) => a.entity === 'fingerprint_devices' || a.action.startsWith('DEVICE_') || a.action === 'ATTENDANCE_INGEST'),
     [data],
   );
+  const pg = usePagination(logs, 10);
   if (loading) return <Spinner />;
   if (logs.length === 0) return <EmptyState icon={<RefreshCw className="h-6 w-6" />} title="Belum ada riwayat sinkronisasi" hint="Aktivitas tes koneksi, tarik log, dan sinkronisasi pengguna tercatat di sini." />;
   return (
@@ -459,7 +464,7 @@ function SyncHistoryTab() {
       <Table>
         <thead><tr><Th>Waktu (WIB)</Th><Th>Aktor</Th><Th>Aktivitas</Th><Th>Ringkasan</Th></tr></thead>
         <tbody>
-          {logs.map((l) => (
+          {pg.sliced.map((l) => (
             <tr key={l.id} className="hover:bg-slate-50">
               <Td className="whitespace-nowrap text-xs">{fmtDateTime(l.at)}</Td>
               <Td className="text-sm">{l.actorName}</Td>
@@ -469,6 +474,7 @@ function SyncHistoryTab() {
           ))}
         </tbody>
       </Table>
+      <Pagination page={pg.page} total={pg.total} pageSize={pg.pageSize} onChange={pg.setPage} />
     </Card>
   );
 }

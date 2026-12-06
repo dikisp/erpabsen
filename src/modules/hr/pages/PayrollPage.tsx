@@ -10,7 +10,7 @@ import { useCollection } from '../hooks/useCollection';
 import { useHr } from '../hooks/HrProvider';
 import { HistoryTimeline, PayrollBadge, PeriodNav, SectionTitle } from '../components/shared';
 import { SlipModal } from './SlipsPage';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, StatCard, Table, Td, Textarea, Th, useAction } from '@/components/ui';
+import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Spinner, StatCard, Table, Td, Textarea, Th, useAction, usePagination } from '@/components/ui';
 import { cn } from '@/utils/cn';
 
 const STEPS = ['DRAFT', 'REVIEW', 'APPROVED', 'PAID'] as const;
@@ -41,8 +41,10 @@ export default function PayrollPage() {
   }, [run, monday, user, can, finance]);
 
   const recs = useMemo(() => [...recsQ.data].sort((a, b) => a.employeeCode.localeCompare(b.employeeCode)), [recsQ.data]);
+  const recsPg = usePagination(recs, 10);
   const warnCount = recs.reduce((s, r) => s + r.warnings.length, 0);
   const sorted = [...runsQ.data].sort((a, b) => b.periodStart.localeCompare(a.periodStart));
+  const historyPg = usePagination(sorted, 10);
   const stepIdx = run ? STEPS.indexOf(run.status) : -1;
   const adjustments = adjQ.data.filter((a) => a.status === 'ACTIVE');
 
@@ -114,25 +116,28 @@ export default function PayrollPage() {
           <Card pad={false}>
             <div className="flex items-center justify-between border-b border-slate-200 p-4"><SectionTitle>Rincian per Karyawan</SectionTitle></div>
             {recsQ.loading ? <Spinner /> : recs.length === 0 ? <EmptyState title="Tidak ada karyawan pada payroll ini" /> : (
-              <Table className="min-w-[900px]">
-                <thead><tr><Th>Karyawan</Th><Th className="text-center">Hari Dibayar</Th><Th right>Upah Harian</Th><Th right>Gaji Pokok</Th><Th right>Lembur</Th><Th right>Tunj/Bonus</Th><Th right>Potongan</Th><Th right>Gaji Bersih</Th><Th /></tr></thead>
-                <tbody>
-                  {recs.map((r) => (
-                    <tr key={r.id} className="cursor-pointer hover:bg-slate-50" onClick={() => setDetail(r)}>
-                      <Td><p className="font-medium text-slate-900">{r.employeeName}</p><p className="text-xs text-slate-500">{r.employeeCode} · {r.position}</p></Td>
-                      <Td className="text-center">{r.paidDays}<span className="text-xs text-slate-400">/6</span></Td>
-                      <Td right>{idr(r.dailyWageSnapshot)}</Td>
-                      <Td right>{idr(r.basePay)}</Td>
-                      <Td right>{r.overtimePay ? idr(r.overtimePay) : '—'}</Td>
-                      <Td right>{r.allowances + r.bonus + r.incentive ? idr(r.allowances + r.bonus + r.incentive) : '—'}</Td>
-                      <Td right className="text-red-600">{r.deductions ? `− ${idr(r.deductions)}` : '—'}</Td>
-                      <Td right className="font-semibold text-slate-900">{idr(r.net)}</Td>
-                      <Td>{r.warnings.length > 0 && <span title={r.warnings.join('\n')} className="text-amber-600"><AlertTriangle className="h-4 w-4" /></span>}</Td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot><tr className="bg-slate-50 font-semibold"><Td colSpan={3}>Total</Td><Td right>{idr(run.totalBase)}</Td><Td right>{idr(run.totalOvertime)}</Td><Td right>{idr(run.totalAllowance + run.totalBonus + run.totalIncentive)}</Td><Td right className="text-red-600">− {idr(run.totalDeductions)}</Td><Td right>{idr(run.totalNet)}</Td><Td /></tr></tfoot>
-              </Table>
+              <>
+                <Table className="min-w-[900px]">
+                  <thead><tr><Th>Karyawan</Th><Th className="text-center">Hari Dibayar</Th><Th right>Upah Harian</Th><Th right>Gaji Pokok</Th><Th right>Lembur</Th><Th right>Tunj/Bonus</Th><Th right>Potongan</Th><Th right>Gaji Bersih</Th><Th /></tr></thead>
+                  <tbody>
+                    {recsPg.sliced.map((r) => (
+                      <tr key={r.id} className="cursor-pointer hover:bg-slate-50" onClick={() => setDetail(r)}>
+                        <Td><p className="font-medium text-slate-900">{r.employeeName}</p><p className="text-xs text-slate-500">{r.employeeCode} · {r.position}</p></Td>
+                        <Td className="text-center">{r.paidDays}<span className="text-xs text-slate-400">/6</span></Td>
+                        <Td right>{idr(r.dailyWageSnapshot)}</Td>
+                        <Td right>{idr(r.basePay)}</Td>
+                        <Td right>{r.overtimePay ? idr(r.overtimePay) : '—'}</Td>
+                        <Td right>{r.allowances + r.bonus + r.incentive ? idr(r.allowances + r.bonus + r.incentive) : '—'}</Td>
+                        <Td right className="text-red-600">{r.deductions ? `− ${idr(r.deductions)}` : '—'}</Td>
+                        <Td right className="font-semibold text-slate-900">{idr(r.net)}</Td>
+                        <Td>{r.warnings.length > 0 && <span title={r.warnings.join('\n')} className="text-amber-600"><AlertTriangle className="h-4 w-4" /></span>}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot><tr className="bg-slate-50 font-semibold"><Td colSpan={3}>Total</Td><Td right>{idr(run.totalBase)}</Td><Td right>{idr(run.totalOvertime)}</Td><Td right>{idr(run.totalAllowance + run.totalBonus + run.totalIncentive)}</Td><Td right className="text-red-600">− {idr(run.totalDeductions)}</Td><Td right>{idr(run.totalNet)}</Td><Td /></tr></tfoot>
+                </Table>
+                <Pagination page={recsPg.page} total={recsPg.total} pageSize={recsPg.pageSize} onChange={recsPg.setPage} />
+              </>
             )}
           </Card>
 
@@ -168,13 +173,14 @@ export default function PayrollPage() {
           <Table>
             <thead><tr><Th>Periode</Th><Th>Status</Th><Th className="text-center">Karyawan</Th><Th right>Total Neto</Th><Th>Dibayar</Th></tr></thead>
             <tbody>
-              {sorted.map((r) => (
+              {historyPg.sliced.map((r) => (
                 <tr key={r.id} className={cn('cursor-pointer hover:bg-slate-50', r.id === runId && 'bg-kraft-50/50')} onClick={() => setPeriod(r.periodStart)}>
                   <Td className="font-medium">{fmtDateId(r.periodStart)} – {fmtDateId(r.periodEnd)}</Td><Td><PayrollBadge status={r.status} /></Td><Td className="text-center">{r.employeeCount}</Td><Td right className="font-semibold">{idr(r.totalNet)}</Td><Td>{r.paidAt ? fmtDateTime(r.paidAt) : '—'}</Td>
                 </tr>
               ))}
             </tbody>
           </Table>
+          <Pagination page={historyPg.page} total={historyPg.total} pageSize={historyPg.pageSize} onChange={historyPg.setPage} />
         </Card>
       )}
 

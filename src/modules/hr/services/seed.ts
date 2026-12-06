@@ -1,6 +1,6 @@
 import type { Compensation, Department, EmployeeProfile, FingerprintDevice, HrUser, LeaveRequest, OvertimeRequest } from '../types';
 import { DEFAULT_SCHEDULE, DEFAULT_SETTINGS, defaultHolidays } from '../constants';
-import { addDays, daysBetween, dowOf, mondayOf, todayWib } from '../engine/dateUtils';
+import { addDays, daysBetween, dowOf, hhmmToMin, minToHhmm, mondayOf, todayWib } from '../engine/dateUtils';
 import { generateMockDay, makeRng } from '../fingerprint/MockFingerprintAdapter';
 import { ingestPunches } from '../fingerprint/FingerprintSyncService';
 import type { RawPunch } from '../fingerprint/FingerprintAdapter';
@@ -157,7 +157,7 @@ async function seedDemo() {
       const ot = otCreated.find((o) => o.def.emp === code && o.def.date === date && o.def.actual);
       const emp = { fingerprintId: String(101 + EMPS.findIndex((e) => e[0] === code)) };
       const isAbsent = rng() < 0.015 && date !== today && code !== 'HMP-0004';
-      punches.push(...generateMockDay(emp, date, cfgSchedule, rng, { absent: isAbsent, forgetClockOut: code === 'HMP-0006' && date === wkDay(wk1, 1), overtime: ot ? { start: ot.def.s, end: ot.def.e } : null, nowIso }));
+      punches.push(...generateMockDay(emp, date, cfgSchedule, rng, { absent: isAbsent, forgetClockOut: code === 'HMP-0006' && date === wkDay(wk1, 1), overtime: ot ? { start: ot.def.s, end: minToHhmm(hhmmToMin(ot.def.e) + 1) } : null, nowIso }));
     }
   }
   await ingestPunches(S, punches, { deviceId: 'DEV-MOCK-01', source: 'MOCK', autoProcess: false });
