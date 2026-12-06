@@ -61,6 +61,7 @@ export interface EmployeeProfile {
   endDate?: string | null;
   active: boolean;
   fingerprintId: string;
+  telegramChatId?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -173,6 +174,10 @@ export interface TelegramSettings {
   includeAttendance: boolean;
   includeOvertime: boolean;
   includeSaturdayReminder: boolean;
+  notifyTap?: boolean;
+  notifyOvertime?: boolean;
+  notifyLeave?: boolean;
+  notifyPayroll?: boolean;
 }
 
 // ---------- Absensi ----------

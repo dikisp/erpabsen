@@ -45,6 +45,7 @@ export default function PayrollPage() {
   const warnCount = recs.reduce((s, r) => s + r.warnings.length, 0);
   const sorted = [...runsQ.data].sort((a, b) => b.periodStart.localeCompare(a.periodStart));
   const historyPg = usePagination(sorted, 10);
+  const processPg = usePagination(run?.history ?? [], 10);
   const stepIdx = run ? STEPS.indexOf(run.status) : -1;
   const adjustments = adjQ.data.filter((a) => a.status === 'ACTIVE');
 
@@ -184,7 +185,13 @@ export default function PayrollPage() {
         </Card>
       )}
 
-      {run && can('payroll.view') && !finance && <Card className="mt-4"><SectionTitle>Riwayat Proses</SectionTitle><HistoryTimeline items={run.history} /></Card>}
+      {run && can('payroll.view') && !finance && (
+        <Card className="mt-4">
+          <SectionTitle>Riwayat Proses</SectionTitle>
+          <HistoryTimeline items={processPg.sliced} />
+          <Pagination page={processPg.page} total={processPg.total} pageSize={processPg.pageSize} onChange={processPg.setPage} className="mt-4 px-0 pb-0" />
+        </Card>
+      )}
 
       {detail && <RecordModal r={detail} onClose={() => setDetail(null)} />}
       {slip && <SlipModal slip={slip} onClose={() => setSlip(null)} />}

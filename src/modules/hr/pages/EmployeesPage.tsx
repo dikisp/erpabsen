@@ -19,6 +19,7 @@ interface FormState {
   departmentId: string;
   startDate: string;
   fingerprintId: string;
+  telegramChatId: string;
   dailyWage: string;
   bankName: string;
   accountNumber: string;
@@ -26,7 +27,7 @@ interface FormState {
   photoUrl: string | null;
 }
 
-const blank = (dept: string): FormState => ({ fullName: '', phone: '', address: '', position: '', departmentId: dept, startDate: todayWib(), fingerprintId: '', dailyWage: '', bankName: 'BCA', accountNumber: '', accountName: '', photoUrl: null });
+const blank = (dept: string): FormState => ({ fullName: '', phone: '', address: '', position: '', departmentId: dept, startDate: todayWib(), fingerprintId: '', telegramChatId: '', dailyWage: '', bankName: 'BCA', accountNumber: '', accountName: '', photoUrl: null });
 
 export default function EmployeesPage() {
   const { user, can, employees, departments, deptName } = useHr();
@@ -125,7 +126,7 @@ export default function EmployeesPage() {
           <>
             {detail.active && <Button variant="secondary" icon={<Link2 className="h-4 w-4" />} onClick={() => setPortalFor(detail)}>Link Pengajuan</Button>}
             {can('wage.change') && detail.active && <Button variant="secondary" icon={<Banknote className="h-4 w-4" />} onClick={() => setWageFor(detail)}>Ubah Upah</Button>}
-            <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={() => setForm({ id: detail.id, data: { fullName: detail.fullName, phone: detail.phone, address: detail.address, position: detail.position, departmentId: detail.departmentId, startDate: detail.startDate, fingerprintId: detail.fingerprintId, dailyWage: String(detail.dailyWage), bankName: detail.bank?.bankName ?? 'BCA', accountNumber: detail.bank?.accountNumber ?? '', accountName: detail.bank?.accountName ?? '', photoUrl: detail.photoUrl ?? null } })}>Edit</Button>
+            <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={() => setForm({ id: detail.id, data: { fullName: detail.fullName, phone: detail.phone, address: detail.address, position: detail.position, departmentId: detail.departmentId, startDate: detail.startDate, fingerprintId: detail.fingerprintId, telegramChatId: detail.telegramChatId ?? '', dailyWage: String(detail.dailyWage), bankName: detail.bank?.bankName ?? 'BCA', accountNumber: detail.bank?.accountNumber ?? '', accountName: detail.bank?.accountName ?? '', photoUrl: detail.photoUrl ?? null } })}>Edit</Button>
             {detail.active ? <Button variant="danger" icon={<UserX className="h-4 w-4" />} onClick={() => setDeactFor(detail)}>Nonaktifkan</Button> : <ReactivateButton emp={detail} />}
           </>
         )}
@@ -143,6 +144,7 @@ export default function EmployeesPage() {
             <dl className="grid grid-cols-2 gap-4">
               <KeyVal label="ID Karyawan">{detail.code}</KeyVal>
               <KeyVal label="ID Mesin Fingerprint">{detail.fingerprintId || '—'}</KeyVal>
+              <KeyVal label="Telegram Chat ID">{detail.telegramChatId || '—'}</KeyVal>
               <KeyVal label="Nomor Telepon">{detail.phone}</KeyVal>
               <KeyVal label="Mulai Bekerja">{fmtDateId(detail.startDate)}</KeyVal>
               <KeyVal label="Alamat" className="col-span-2">{detail.address || '—'}</KeyVal>
@@ -304,7 +306,7 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
 
   const submit = async () => {
     const bank = f.accountNumber ? { bankName: f.bankName, accountNumber: f.accountNumber, accountName: f.accountName || f.fullName } : null;
-    const input = { fullName: f.fullName, phone: f.phone, address: f.address, position: f.position, departmentId: f.departmentId, startDate: f.startDate, fingerprintId: f.fingerprintId, dailyWage: Number(f.dailyWage || 0), bank, photoUrl: f.photoUrl };
+    const input = { fullName: f.fullName, phone: f.phone, address: f.address, position: f.position, departmentId: f.departmentId, startDate: f.startDate, fingerprintId: f.fingerprintId, telegramChatId: f.telegramChatId || null, dailyWage: Number(f.dailyWage || 0), bank, photoUrl: f.photoUrl };
     const v = validateEmployee(input);
     if (!editing && !(Number(f.dailyWage) > 0)) v.push('Upah harian wajib diisi.');
     setErrs(v);
@@ -338,6 +340,9 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
           </Field>
           <Field label="ID karyawan di mesin fingerprint" hint="PIN/User ID di perangkat. Harus unik." error={dupFp ? 'ID ini sudah dipakai karyawan aktif lain.' : undefined}>
             <Input value={f.fingerprintId} onChange={(e) => set('fingerprintId', e.target.value)} />
+          </Field>
+          <Field label="Telegram Chat ID (opsional)" hint="Untuk notifikasi tap masuk/pulang ke karyawan. Karyawan bisa ketik /id di bot.">
+            <Input value={f.telegramChatId} onChange={(e) => set('telegramChatId', e.target.value)} placeholder="Contoh: 8328599820" />
           </Field>
           <Field label="Upah harian (Rp)" required={!editing} hint={editing ? 'Ubah upah lewat tombol "Ubah Upah" (khusus Owner, tercatat di riwayat).' : 'Tercatat sebagai upah awal di riwayat.'}>
             <Input type="number" min={0} value={f.dailyWage} onChange={(e) => set('dailyWage', e.target.value)} disabled={editing} />

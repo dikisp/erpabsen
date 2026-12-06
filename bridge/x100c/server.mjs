@@ -458,7 +458,7 @@ function fmtWibTime(iso) {
   return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
-async function sendTelegramMessage(text, overrideChatId) {
+async function sendTelegramMessage(text, overrideChatId, extra = {}) {
   const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = String(overrideChatId || process.env.TELEGRAM_CHAT_ID || '').trim();
   if (!token) throw new Error('TELEGRAM_BOT_TOKEN belum diisi di .env VPS.');
@@ -467,7 +467,7 @@ async function sendTelegramMessage(text, overrideChatId) {
   const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true, ...extra }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
@@ -644,6 +644,332 @@ function startTelegramScheduler(fsDb) {
   setInterval(() => void check(), 30_000);
 }
 
+const TELEGRAM_MENU_KEYBOARD = {
+  keyboard: [
+    [{ text: '/laporan' }, { text: '/pagi' }],
+    [{ text: '/absensi' }, { text: '/lembur' }],
+    [{ text: '/status' }, { text: '/help' }],
+  ],
+  resize_keyboard: true,
+};
+
+function startTelegramBotListener(fsDb) {
+  const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!token) return;
+
+  let offset = 0;
+  let running = true;
+
+  const isAllowedChat = (chatId, settings) => {
+    const allowed = new Set(
+      [
+        process.env.TELEGRAM_CHAT_ID,
+        ...(String(process.env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',')),
+        settings?.telegram?.chatId,
+      ]
+        .map((x) => String(x || '').trim())
+        .filter(Boolean),
+    );
+    return allowed.has(String(chatId));
+  };
+
+  const handleMessage = async (msg) => {
+    const chatId = msg?.chat?.id;
+    const rawText = String(msg?.text || '').trim();
+    if (!chatId || !rawText.startsWith('/')) return;
+
+    const cmd = rawText.split(/\s+/)[0].split('@')[0].toLowerCase();
+    // Perintah /id boleh diakses siapa saja agar karyawan mudah mengetahui Chat ID pribadinya
+    if (cmd === '/id') {
+      await sendTelegramMessage(`🆔 Chat ID Telegram Anda: ${chatId}\nBerikan angka ini ke Admin HR untuk menerima notifikasi tap absensi.`, String(chatId));
+      return;
+    }
+
+    const settingsSnap = await fsDb.collection('hr_settings').doc('main').get().catch(() => null);
+    const settings = settingsSnap?.exists ? settingsSnap.data() || {} : {};
+    if (!isAllowedChat(chatId, settings)) {
+      if (cmd === '/start') {
+        await sendTelegramMessage(`👋 Halo! Chat ID Telegram Anda adalah: ${chatId}\nBerikan angka ini ke Admin HR untuk mengaktifkan notifikasi tap absensi.`, String(chatId));
+      }
+      return;
+    }
+
+    if (cmd === '/start' || cmd === '/menu' || cmd === '/help') {
+      const help = [
+        '🤖 HOMYPACK ERP Bot — Daftar Perintah:',
+        '• /laporan atau /rekap — Laporan lengkap hari ini',
+        '• /pagi — Laporan absensi pagi ini',
+        '• /absensi atau /hadir — Ringkasan kehadiran saat ini',
+        '• /lembur — Status lembur hari ini',
+        '• /status — Cek koneksi Bridge VPS & mesin X100-C',
+      ].join('\n');
+      await sendTelegramMessage(help, String(chatId), { reply_markup: TELEGRAM_MENU_KEYBOARD });
+      return;
+    }
+
+    if (cmd === '/laporan' || cmd === '/rekap') {
+      const text = await buildDailyTelegramReport(fsDb, 'evening', settings);
+      await sendTelegramMessage(text, String(chatId));
+      return;
+    }
+
+    if (cmd === '/pagi') {
+      const text = await buildDailyTelegramReport(fsDb, 'morning', settings);
+      await sendTelegramMessage(text, String(chatId));
+      return;
+    }
+
+    if (cmd === '/absensi' || cmd === '/hadir') {
+      const tg = settings.telegram || {};
+      const text = await buildDailyTelegramReport(fsDb, 'evening', {
+        ...settings,
+        telegram: { ...tg, includeAttendance: true, includeOvertime: false, includeSaturdayReminder: false },
+      });
+      await sendTelegramMessage(text, String(chatId));
+      return;
+    }
+
+    if (cmd === '/lembur') {
+      const tg = settings.telegram || {};
+      const text = await buildDailyTelegramReport(fsDb, 'evening', {
+        ...settings,
+        telegram: { ...tg, includeAttendance: false, includeOvertime: true, includeSaturdayReminder: false },
+      });
+      await sendTelegramMessage(text, String(chatId));
+      return;
+    }
+
+    if (cmd === '/status') {
+      const { date, hhmm } = getWibNow();
+      let deviceLine = '';
+      try {
+        const info = await getDeviceInfo();
+        deviceLine = `✅ Mesin X100-C terhubung (${X100C_IP}:${X100C_PORT}) · ${info.userCount} user, ${info.logCount} log.`;
+      } catch (err) {
+        deviceLine = `⚠️ Mesin X100-C (${X100C_IP}:${X100C_PORT}) gagal dijangkau: ${formatErr(err)}`;
+      }
+      await sendTelegramMessage(
+        `🖥️ Status Bridge VPS: Online\n🕒 Waktu server (WIB): ${date} ${hhmm}\n${deviceLine}`,
+        String(chatId),
+      );
+    }
+  };
+
+  const poll = async () => {
+    while (running) {
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?offset=${offset}&timeout=25&allowed_updates=["message"]`);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok && Array.isArray(data.result)) {
+          for (const upd of data.result) {
+            offset = Math.max(offset, Number(upd.update_id) + 1);
+            if (upd.message) {
+              await handleMessage(upd.message).catch((err) => console.error('[TelegramBot] Error balas perintah:', formatErr(err)));
+            }
+          }
+        } else {
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      } catch (err) {
+        console.error('[TelegramBot] Polling error:', formatErr(err));
+        await new Promise((r) => setTimeout(r, 4000));
+      }
+    }
+  };
+
+  console.log('[TelegramBot] Listener perintah manual aktif (/laporan, /pagi, /absensi, /lembur, /status).');
+  void poll();
+}
+
+async function getTelegramConfig(fsDb) {
+  if (!String(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return null;
+  const snap = await fsDb.collection('hr_settings').doc('main').get().catch(() => null);
+  const settings = snap?.exists ? snap.data() || {} : {};
+  const tg = settings.telegram || {};
+  if (!tg.enabled) return null;
+  return { settings, tg };
+}
+
+async function notifyNewTaps(fsDb, insertedLogs, empInfoById) {
+  try {
+    const cfg = await getTelegramConfig(fsDb);
+    if (!cfg || cfg.tg.notifyTap === false || !insertedLogs.length) return;
+    if (insertedLogs.length > 15) return; // Hindari spam ke karyawan saat backfill/sinkronisasi massal
+
+    const schSnap = await fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get().catch(() => null);
+    const sch = schSnap && !schSnap.empty ? schSnap.docs[0].data() : { startTime: '09:00', endTime: '21:00' };
+    const [eh, em] = String(sch.endTime || '21:00').split(':').map(Number);
+    const checkOutStartMin = Math.max(0, (eh || 21) * 60 + (em || 0) - 15);
+    const todayDate = getWibNow().date;
+    const yesterday = new Date(Date.parse(`${todayDate}T00:00:00+07:00`) - 86_400_000 + 7 * 3600_000)
+      .toISOString()
+      .slice(0, 10);
+    const otSnap = await fsDb.collection('overtime_requests').where('date', '>=', yesterday).get().catch(() => null);
+    const approvedOts = otSnap ? otSnap.docs.map((d) => d.data()).filter((o) => o.status === 'APPROVED') : [];
+
+    for (const l of insertedLogs) {
+      const emp = l.employeeId ? empInfoById.get(l.employeeId) : null;
+      const empChatId = String(emp?.telegramChatId || '').trim();
+      if (!empChatId) continue; // Notifikasi tap dikirim ke Telegram pribadi karyawan, bukan ke Owner
+
+      const name = emp?.name || `PIN ${l.fingerprintId}`;
+      const ms = Date.parse(l.timestamp);
+      const w = new Date(ms + 7 * 3600_000);
+      const tapDate = w.toISOString().slice(0, 10);
+      const tapMin = w.getUTCHours() * 60 + w.getUTCMinutes();
+      const tapHhmm = fmtWibTime(l.timestamp);
+
+      const matchedOt = approvedOts.find((o) => {
+        if (o.employeeId !== l.employeeId || !o.overtimeSchedule) return false;
+        return l.timestamp >= o.overtimeSchedule.checkInStart && l.timestamp <= o.overtimeSchedule.checkOutEnd;
+      });
+
+      let label;
+      if (matchedOt) {
+        label = `🌙 Tap Lembur (${matchedOt.requestNo})`;
+      } else if (l.type === 'OT_START' || l.type === 'OT_END') {
+        label = l.type === 'OT_START' ? '🌙 Tap Mulai Lembur' : '🌙 Tap Selesai Lembur';
+      } else if (l.type === 'CLOCK_IN') {
+        label = '🟢 Tap Masuk Tercatat';
+      } else if (l.type === 'CLOCK_OUT') {
+        label = '🔵 Tap Pulang Tercatat';
+      } else {
+        label = tapMin >= checkOutStartMin ? '🔵 Tap Pulang Tercatat' : '🟢 Tap Masuk Tercatat';
+      }
+
+      await sendTelegramMessage(`${label}\n👤 ${name}\n🕒 ${tapDate} ${tapHhmm} WIB`, empChatId).catch((e) =>
+        console.error(`[Telegram] Gagal kirim notifikasi tap ke ${name}:`, formatErr(e)),
+      );
+    }
+  } catch (err) {
+    console.error('[Telegram] Gagal kirim notifikasi tap:', formatErr(err));
+  }
+}
+
+function startRealtimeTelegramNotifiers(fsDb) {
+  if (!String(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return;
+  const idrFmt = (n) => `Rp ${Math.round(Number(n) || 0).toLocaleString('id-ID')}`;
+
+  // 1. Watcher Pengajuan & Keputusan Lembur
+  let otReady = false;
+  const otPrev = new Map();
+  fsDb.collection('overtime_requests').onSnapshot(
+    async (snap) => {
+      if (!otReady) {
+        for (const d of snap.docs) otPrev.set(d.id, d.data());
+        otReady = true;
+        return;
+      }
+      const cfg = await getTelegramConfig(fsDb);
+      for (const ch of snap.docChanges()) {
+        const o = ch.doc.data();
+        const prev = otPrev.get(ch.doc.id);
+        otPrev.set(ch.doc.id, o);
+        if (!cfg || cfg.tg.notifyOvertime === false) continue;
+
+        if (ch.type === 'added') {
+          await sendTelegramMessage(
+            `📝 Pengajuan Lembur Baru (${o.requestNo})\n👤 ${o.employeeName}\n📅 ${o.date} · ${o.plannedStart}–${o.plannedEnd}\n💬 ${o.reason}`,
+            cfg.tg.chatId,
+          ).catch(() => undefined);
+        } else if (ch.type === 'modified' && prev) {
+          if (prev.status === 'PENDING' && (o.status === 'APPROVED' || o.status === 'REJECTED')) {
+            const icon = o.status === 'APPROVED' ? '✅' : '❌';
+            const verb = o.status === 'APPROVED' ? 'Disetujui Owner' : 'Ditolak Owner';
+            await sendTelegramMessage(
+              `${icon} Lembur ${verb} (${o.requestNo})\n👤 ${o.employeeName}\n📅 ${o.date} · ${o.plannedStart}–${o.plannedEnd}`,
+              cfg.tg.chatId,
+            ).catch(() => undefined);
+          } else if (prev.verification !== 'VERIFIED' && o.verification === 'VERIFIED') {
+            await sendTelegramMessage(
+              `🛡️ Lembur Terverifikasi (${o.requestNo})\n👤 ${o.employeeName}\n📅 ${o.date} · ${o.verifiedMinutes ?? o.actualMinutes ?? 0} menit masuk payroll`,
+              cfg.tg.chatId,
+            ).catch(() => undefined);
+          }
+        }
+      }
+    },
+    (err) => console.error('[Telegram] Watcher lembur error:', formatErr(err)),
+  );
+
+  // 2. Watcher Pengajuan & Keputusan Izin / Sakit / Cuti
+  let lvReady = false;
+  const lvPrev = new Map();
+  fsDb.collection('leave_requests').onSnapshot(
+    async (snap) => {
+      if (!lvReady) {
+        for (const d of snap.docs) lvPrev.set(d.id, d.data());
+        lvReady = true;
+        return;
+      }
+      const cfg = await getTelegramConfig(fsDb);
+      for (const ch of snap.docChanges()) {
+        const l = ch.doc.data();
+        const prev = lvPrev.get(ch.doc.id);
+        lvPrev.set(ch.doc.id, l);
+        if (!cfg || cfg.tg.notifyLeave === false) continue;
+        const range = l.endDate && l.endDate !== l.startDate ? `${l.startDate} s.d. ${l.endDate}` : l.startDate;
+
+        if (ch.type === 'added') {
+          await sendTelegramMessage(
+            `📋 Pengajuan ${l.type} Baru\n👤 ${l.employeeName}\n📅 ${range} (${l.workingDays || 1} hari kerja)\n💬 ${l.reason}`,
+            cfg.tg.chatId,
+          ).catch(() => undefined);
+        } else if (ch.type === 'modified' && prev && prev.status === 'PENDING' && (l.status === 'APPROVED' || l.status === 'REJECTED')) {
+          const icon = l.status === 'APPROVED' ? '✅' : '❌';
+          const verb = l.status === 'APPROVED' ? 'Disetujui' : 'Ditolak';
+          await sendTelegramMessage(
+            `${icon} Pengajuan ${l.type} ${verb}\n👤 ${l.employeeName}\n📅 ${range}`,
+            cfg.tg.chatId,
+          ).catch(() => undefined);
+        }
+      }
+    },
+    (err) => console.error('[Telegram] Watcher izin error:', formatErr(err)),
+  );
+
+  // 3. Watcher Status Gajian / Payroll
+  let prReady = false;
+  const prPrev = new Map();
+  fsDb.collection('payroll_runs').onSnapshot(
+    async (snap) => {
+      if (!prReady) {
+        for (const d of snap.docs) prPrev.set(d.id, d.data());
+        prReady = true;
+        return;
+      }
+      const cfg = await getTelegramConfig(fsDb);
+      for (const ch of snap.docChanges()) {
+        const r = ch.doc.data();
+        const prev = prPrev.get(ch.doc.id);
+        prPrev.set(ch.doc.id, r);
+        if (!cfg || cfg.tg.notifyPayroll === false) continue;
+        if (prev?.status === r.status) continue;
+
+        if (r.status === 'REVIEW') {
+          await sendTelegramMessage(
+            `📨 Payroll Diajukan ke Owner (${r.id})\n📅 ${r.periodStart} s.d. ${r.periodEnd}\n👥 ${r.employeeCount} karyawan · Total Neto ${idrFmt(r.totalNet)}`,
+            cfg.tg.chatId,
+          ).catch(() => undefined);
+        } else if (r.status === 'APPROVED') {
+          await sendTelegramMessage(
+            `🔒 Payroll Disetujui & Terkunci (${r.id})\n📅 ${r.periodStart} s.d. ${r.periodEnd}\n👥 ${r.employeeCount} karyawan · Total Neto ${idrFmt(r.totalNet)}`,
+            cfg.tg.chatId,
+          ).catch(() => undefined);
+        } else if (r.status === 'PAID') {
+          await sendTelegramMessage(
+            `💸 Gajian / Payroll Dibayar (${r.id})\n📅 ${r.periodStart} s.d. ${r.periodEnd}\n👥 ${r.employeeCount} karyawan · Total Neto ${idrFmt(r.totalNet)}\n🏦 Metode: ${r.paymentMethod || '-'}${r.paymentRef ? ` (${r.paymentRef})` : ''}`,
+            cfg.tg.chatId,
+          ).catch(() => undefined);
+        }
+      }
+    },
+    (err) => console.error('[Telegram] Watcher payroll error:', formatErr(err)),
+  );
+
+  console.log('[Telegram] Notifikasi real-time aktif (tap mesin, lembur, izin/cuti, gajian).');
+}
+
 function startFirestoreAutoSync() {
   const intervalSec = Number(process.env.AUTO_SYNC_SECONDS ?? 30);
   const fsDb = initFirestoreClient();
@@ -652,6 +978,8 @@ function startFirestoreAutoSync() {
     return;
   }
   startTelegramScheduler(fsDb);
+  startTelegramBotListener(fsDb);
+  startRealtimeTelegramNotifiers(fsDb);
   if (!intervalSec || intervalSec <= 0) return;
 
   const deviceId = (process.env.DEVICE_ID || 'DEV-X100C-01').trim();
@@ -666,8 +994,10 @@ function startFirestoreAutoSync() {
 
       const empSnap = await fsDb.collection('employees').get();
       const fpMap = new Map();
+      const empInfoById = new Map();
       for (const d of empSnap.docs) {
         const e = d.data();
+        empInfoById.set(d.id, { name: e.fullName || e.code || d.id, telegramChatId: e.telegramChatId || '' });
         if (e.fingerprintId && (e.active || !fpMap.has(normPin(e.fingerprintId)))) {
           fpMap.set(normPin(e.fingerprintId), d.id);
         }
@@ -676,6 +1006,7 @@ function startFirestoreAutoSync() {
       let inserted = 0;
       let duplicates = 0;
       let unmapped = 0;
+      const insertedLogs = [];
       for (const l of logs) {
         const fp = normPin(l.pin);
         if (!fp) continue;
@@ -697,6 +1028,7 @@ function startFirestoreAutoSync() {
             receivedAt: FieldValue.serverTimestamp(),
           });
           inserted++;
+          insertedLogs.push({ id, fingerprintId: fp, employeeId: empId, type, timestamp: l.timestamp });
           if (!empId) unmapped++;
         } catch (err) {
           if (err && (err.code === 6 || String(err.message).includes('ALREADY_EXISTS'))) {
@@ -709,6 +1041,7 @@ function startFirestoreAutoSync() {
 
       if (inserted > 0) {
         console.log(`[AutoSync] +${inserted} log baru disimpan ke Firestore (${duplicates} duplikat, ${unmapped} belum terpetakan).`);
+        void notifyNewTaps(fsDb, insertedLogs, empInfoById);
         const devRef = fsDb.collection('fingerprint_devices').doc(deviceId);
         const devSnap = await devRef.get().catch(() => null);
         if (devSnap && !devSnap.exists) {

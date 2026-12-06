@@ -28,6 +28,7 @@ export interface EmployeeInput {
   departmentId: string;
   startDate: string;
   fingerprintId: string;
+  telegramChatId?: string | null;
   dailyWage: number;
   bank?: BankInfo | null;
 }
@@ -41,6 +42,7 @@ const profileOf = (i: EmployeeInput) => ({
   departmentId: i.departmentId,
   startDate: i.startDate,
   fingerprintId: i.fingerprintId.trim(),
+  telegramChatId: i.telegramChatId?.trim() || null,
 });
 
 async function assertFingerprintUnique(fp: string, exceptId?: string) {

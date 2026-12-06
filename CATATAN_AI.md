@@ -16,6 +16,52 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-07 02:45 (UTC+7), Antigravity
+- Permintaan: bantu commit dan push perubahan terbaru ke Git (`bantu push git dulu`).
+- Dikerjakan: memverifikasi `git status -s` (aman, tanpa `.env` atau `serviceAccountKey.json`), melakukan `git add .`, `git commit`, dan `git push origin main`.
+
+### 2026-12-07 02:44 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah cukup isi Chat ID karyawan saja tanpa konfigurasi VPS (`ini hanya perlu isi id chat aja ya tanpa konfigurasi vps`).
+- Dikerjakan: mengonfirmasi bahwa `.env` VPS tidak perlu diubah lagi; cukup sekali update `/opt/x100c-bridge/server.mjs` + `pm2 restart x100c-bridge` dan deploy hosting website ERP, lalu ke depannya cukup isi Telegram Chat ID di menu Karyawan tanpa menyentuh VPS.
+
+### 2026-12-07 02:38 (UTC+7), Antigravity
+- Permintaan: arahkan notifikasi tap masuk/pulang/lembur langsung ke Telegram masing-masing karyawan, bukan ke Owner (`jadi notifikasi tap masuknya ke karyawan bukan ke iwner`).
+- Dikerjakan:
+  - `src/modules/hr/types/index.ts`, `src/modules/hr/services/employeeService.ts`, & `src/modules/hr/pages/EmployeesPage.tsx`: menambah field opsional `telegramChatId` pada profil karyawan (tampil di detail & form tambah/edit karyawan).
+  - `src/modules/hr/pages/SettingsPage.tsx`: memperjelas label `notifyTap` (dikirim ke masing-masing karyawan).
+  - `bridge/x100c/server.mjs`: mengubah `notifyNewTaps()` agar mengirim notifikasi tap masuk/pulang/lembur hanya ke `emp.telegramChatId` masing-masing karyawan (tidak ke Owner), dan menambahkan perintah `/id` (serta `/start` bagi yang belum terdaftar) di bot agar karyawan mudah mendapatkan Chat ID pribadinya.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus; `npm --prefix functions run sync-engine` lulus; `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 65 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
+### 2026-12-07 02:35 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah perlu konfigurasi ulang di VPS (`ini tidak perlu konfigurasi ke vps`).
+- Dikerjakan: mengonfirmasi `.env` di VPS tidak perlu diubah lagi (sudah lengkap), cukup perbarui `/opt/x100c-bridge/server.mjs` di VPS dan jalankan `pm2 restart x100c-bridge`; pengaturan default notifikasi real-time sudah aktif otomatis.
+
+### 2026-12-07 02:32 (UTC+7), Antigravity
+- Permintaan: tambahkan notifikasi real-time Telegram untuk tap masuk, tap pulang, lembur (tap & pengajuan/persetujuan), pengajuan izin/sakit/cuti, dan gajian/payroll.
+- Dikerjakan:
+  - `src/modules/hr/types/index.ts`, `src/modules/hr/constants.ts`, & `src/modules/hr/pages/SettingsPage.tsx`: menambah toggle `notifyTap`, `notifyOvertime`, `notifyLeave`, dan `notifyPayroll` di tab **Laporan Telegram**.
+  - `bridge/x100c/server.mjs`: menambah `notifyNewTaps()` pada `syncOnce` (dengan pengaman anti-spam jika >15 tap sekaligus) serta `startRealtimeTelegramNotifiers()` berbasis Firestore `onSnapshot` pada `overtime_requests`, `leave_requests`, dan `payroll_runs` (melewati snapshot awal agar restart VPS tidak mengirim ulang data lama).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus; `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 65 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
+### 2026-12-07 02:29 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah bisa menambahkan notifikasi real-time Telegram saat tap masuk, tap pulang, lembur, dan gajian/payroll.
+- Dikerjakan: memetakan implementasi di `bridge/x100c/server.mjs` (notifikasi langsung dari `syncOnce` saat log baru masuk + Firestore `onSnapshot` pada `overtime_requests` & `payroll_runs`) dan toggle pengaturan di `SettingsPage.tsx`, lalu menanyakan konfirmasi user untuk implementasi.
+
+### 2026-12-07 01:33 (UTC+7), Antigravity
+- Permintaan: tambahkan fitur chat/perintah manual ke bot Telegram (`tambahkan fitur tersebut`).
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `startTelegramBotListener()` dengan `getUpdates` long-polling, keyboard menu cepat (`TELEGRAM_MENU_KEYBOARD`), pembatasan akses hanya ke `TELEGRAM_CHAT_ID` / `TELEGRAM_ALLOWED_CHAT_IDS` / `hr_settings.telegram.chatId`, serta perintah `/start`, `/menu`, `/help`, `/laporan`, `/rekap`, `/pagi`, `/absensi`, `/hadir`, `/lembur`, dan `/status`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 01:28 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah bot Telegram bisa merespons chat/perintah manual untuk meminta laporan kapan saja.
+- Dikerjakan: menjelaskan bahwa fitur bot interaktif dapat langsung ditambahkan di `bridge/x100c/server.mjs` menggunakan Telegram `getUpdates` long-polling (tanpa webhook/biaya tambahan) dengan pembatasan akses hanya untuk `TELEGRAM_CHAT_ID` yang terdaftar.
+
+### 2026-12-06 23:30 (UTC+7), Antigravity
+- Permintaan: tambahkan pagination maksimal 10 data pada bagian **Riwayat Proses** di Payroll Mingguan.
+- Dikerjakan: menambahkan `processPg = usePagination(run?.history ?? [], 10)` dan `<Pagination />` pada card **Riwayat Proses** di `src/modules/hr/pages/PayrollPage.tsx`.
+- Verifikasi: `npx tsc --noEmit` lulus (0 error).
+
 ### 2026-12-06 22:11 (UTC+7), Antigravity
 - Permintaan: bantu commit dan push perubahan fitur Laporan Telegram ke Git (`bantu push git dulu`).
 - Dikerjakan: memverifikasi `git status -s` (aman, tanpa `.env` atau `serviceAccountKey.json`), melakukan `git add .`, `git commit`, dan `git push origin main`.

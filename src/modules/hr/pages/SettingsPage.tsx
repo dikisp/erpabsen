@@ -216,10 +216,18 @@ function TelegramTab({ tg, canEdit, onChange }: { tg: TelegramSettings; canEdit:
       </Card>
 
       <Card className="space-y-3">
-        <SectionTitle>Isi Laporan</SectionTitle>
+        <SectionTitle>Isi Laporan Terjadwal</SectionTitle>
         <Checkbox disabled={!canEdit} checked={tg.includeAttendance} onChange={(v) => onChange({ includeAttendance: v })} label="Ringkasan Kehadiran (hadir, terlambat + nama, sakit/izin/cuti, belum tap pulang, tidak hadir)" />
         <Checkbox disabled={!canEdit} checked={tg.includeOvertime} onChange={(v) => onChange({ includeOvertime: v })} label="Ringkasan Lembur (disetujui, hadir lembur, lembur selesai, belum tap pulang, perlu pemeriksaan)" />
         <Checkbox disabled={!canEdit} checked={tg.includeSaturdayReminder} onChange={(v) => onChange({ includeSaturdayReminder: v })} label="Pengingat Verifikasi Absensi &amp; Hitung Payroll setiap Sabtu malam" />
+      </Card>
+
+      <Card className="space-y-3">
+        <SectionTitle>Notifikasi Real-Time</SectionTitle>
+        <Checkbox disabled={!canEdit} checked={tg.notifyTap !== false} onChange={(v) => onChange({ notifyTap: v })} label="Notifikasi tap masuk, tap pulang, &amp; tap lembur ke Telegram masing-masing karyawan" />
+        <Checkbox disabled={!canEdit} checked={tg.notifyOvertime !== false} onChange={(v) => onChange({ notifyOvertime: v })} label="Notifikasi pengajuan lembur baru, persetujuan Owner, &amp; verifikasi" />
+        <Checkbox disabled={!canEdit} checked={tg.notifyLeave !== false} onChange={(v) => onChange({ notifyLeave: v })} label="Notifikasi pengajuan &amp; keputusan izin, sakit, dan cuti" />
+        <Checkbox disabled={!canEdit} checked={tg.notifyPayroll !== false} onChange={(v) => onChange({ notifyPayroll: v })} label="Notifikasi gajian / payroll (diajukan, disetujui Owner, dibayar)" />
       </Card>
 
       <Card className="space-y-3">

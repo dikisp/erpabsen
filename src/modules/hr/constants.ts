@@ -65,6 +65,10 @@ export const DEFAULT_SETTINGS: HrSettings = {
     includeAttendance: true,
     includeOvertime: true,
     includeSaturdayReminder: true,
+    notifyTap: true,
+    notifyOvertime: true,
+    notifyLeave: true,
+    notifyPayroll: true,
   },
 };
 
