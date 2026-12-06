@@ -16,6 +16,78 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-06 22:11 (UTC+7), Antigravity
+- Permintaan: bantu commit dan push perubahan fitur Laporan Telegram ke Git (`bantu push git dulu`).
+- Dikerjakan: memverifikasi `git status -s` (aman, tanpa `.env` atau `serviceAccountKey.json`), melakukan `git add .`, `git commit`, dan `git push origin main`.
+
+### 2026-12-06 22:07 (UTC+7), Antigravity
+- Permintaan: user mengirim screenshot `nano` yang sedang mengedit `/opt/x100c-bridge/.env` (belum disimpan).
+- Dikerjakan: mengonfirmasi isi sudah benar, mengingatkan simpan (`Ctrl+O`, `Enter`, `Ctrl+X`), restart PM2 (`pm2 restart x100c-bridge --update-env`), lalu tes kirim dari ERP.
+
+### 2026-12-06 22:06 (UTC+7), Antigravity
+- Permintaan: user menunjukkan `/opt/x100c-bridge/.env` belum berisi variabel Telegram.
+- Dikerjakan: memandu penambahan `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` ke `/opt/x100c-bridge/.env` lalu `pm2 restart x100c-bridge --update-env`.
+
+### 2026-12-06 22:05 (UTC+7), Antigravity
+- Permintaan: user menemukan `script path` PM2 di `/opt/x100c-bridge/server.mjs` dan butuh perintah langsung untuk `.env` di folder tersebut.
+- Dikerjakan: memberikan perintah langsung untuk `/opt/x100c-bridge/.env` (`grep`, `nano`, dan `pm2 restart x100c-bridge --update-env`).
+
+### 2026-12-06 22:02 (UTC+7), Antigravity
+- Permintaan: error `Gagal mengirim laporan Telegram: TELEGRAM_BOT_TOKEN belum diisi di .env VPS.` saat tes kirim dari ERP.
+- Dikerjakan: memeriksa loader `.env` di `bridge/x100c/server.mjs` (`path.join(dir, '.env')`) dan memandu user memastikan `.env` berada di folder yang sama persis dengan `script path` PM2 `x100c-bridge`, lalu `pm2 restart x100c-bridge --update-env`.
+
+### 2026-12-06 21:59 (UTC+7), Antigravity
+- Permintaan: user mengonfirmasi pembaruan `.env` VPS dengan `TELEGRAM_CHAT_ID=-100...`.
+- Dikerjakan: mengonfirmasi format `.env` sudah benar dan mengarahkan update `server.mjs` di VPS + `pm2 restart x100c-bridge` lalu tes kirim.
+
+### 2026-12-06 21:59 (UTC+7), Antigravity
+- Permintaan: user menunjukkan isi `.env` VPS dengan `TELEGRAM_CHAT_ID=1005845440443` (13 digit diawali `100`).
+- Dikerjakan: mengingatkan bahwa ID supergroup Telegram wajib diawali tanda minus (`-100...`) serta mengingatkan kembali update `server.mjs` di VPS + `pm2 restart x100c-bridge`.
+
+### 2026-12-06 21:55 (UTC+7), Antigravity
+- Permintaan: error `Endpoint tidak ditemukan. Gunakan GET /attendance/logs` saat mencoba tes kirim Telegram.
+- Dikerjakan: mengidentifikasi bahwa `bridge/x100c/server.mjs` di VPS masih versi lama (belum memiliki `/telegram/test` & scheduler), lalu memandu cara update `server.mjs` di VPS (via `git pull` atau `scp`) dan `pm2 restart x100c-bridge`.
+
+### 2026-12-06 21:53 (UTC+7), Antigravity
+- Permintaan: cara mengecek apakah bridge VPS sudah terhubung ke Telegram.
+- Dikerjakan: memberikan 3 cara verifikasi (tombol **Kirim Tes Sekarang** di ERP, `curl` ke `/telegram/test` di VPS, dan cek `pm2 logs x100c-bridge`).
+
+### 2026-12-06 21:50 (UTC+7), Antigravity
+- Permintaan: user menunjukkan screenshot `pm2 restart all` di `VPS-162` (`x100c-bridge` berstatus `online`).
+- Dikerjakan: mengonfirmasi bridge VPS sudah online dan mengarahkan pengecekan `pm2 logs` serta pengujian tombol **Kirim Tes Sekarang** di menu Pengaturan -> Laporan Telegram (atau deploy hosting jika akses lewat web online).
+
+### 2026-12-06 21:48 (UTC+7), Antigravity
+- Permintaan: user sudah mengisi konfigurasi Telegram di `.env` VPS (`SUDAH DI ISI SELANJUTNYA APA`).
+- Dikerjakan: memandu langkah berikutnya — memastikan `server.mjs` terbaru terpasang di VPS & `pm2 restart all`, klik Start di bot Telegram, deploy frontend (`npm run build` + `firebase deploy --only hosting`), dan uji tombol **Kirim Tes Sekarang** menggunakan `BRIDGE_TOKEN`.
+
+### 2026-12-06 21:46 (UTC+7), Antigravity
+- Permintaan: user sudah memiliki Chat ID dan Token Bot Telegram (`ID USER DAN TOKEN API SUDAH ADA`).
+- Dikerjakan: memandu pemasangan `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` di `.env` VPS, update `bridge/x100c/server.mjs` + restart PM2, serta menawarkan deploy frontend ke Firebase Hosting agar tab Laporan Telegram tampil di website live.
+
+### 2026-12-06 21:44 (UTC+7), Antigravity
+- Permintaan: panduan cara mengambil `TELEGRAM_CHAT_ID` (`CARA AMBIL CHAT ID`).
+- Dikerjakan: memberikan panduan langkah demi langkah mengambil Chat ID untuk chat pribadi (`@userinfobot` / `getUpdates`) maupun grup Telegram (`getUpdates`).
+
+### 2026-12-06 21:41 (UTC+7), Antigravity
+- Permintaan: user mengirimkan output `@BotFather` untuk bot `t.me/absenkemasan_bot` guna memastikan bagian tokennya.
+- Dikerjakan: mengidentifikasi bagian `TELEGRAM_BOT_TOKEN` pada balasan `@BotFather` (tanpa menyimpan token ke log/repo), mengingatkan keamanan token, dan memandu langkah berikutnya (klik Start di bot, ambil Chat ID, pasang di `.env` VPS, dan tes kirim dari ERP).
+
+### 2026-12-06 21:41 (UTC+7), Antigravity
+- Permintaan: klarifikasi token mana yang dimaksud (`TOKENYA YANG MANA`).
+- Dikerjakan: membedakan `TELEGRAM_BOT_TOKEN` dari `@BotFather` (dipasang di `.env` VPS) dengan `BRIDGE_TOKEN` opsional (dipakai di kolom Token Bridge pada halaman Pengaturan ERP saat klik tes kirim).
+
+### 2026-12-06 21:35 (UTC+7), Antigravity
+- Permintaan: panduan membuat bot Telegram, mengambil token & Chat ID, dan memasangnya di VPS (`PANDU CARA BIKIN BOTNYA`).
+- Dikerjakan: memberikan panduan langkah demi langkah menggunakan `@BotFather`, cara mengambil Chat ID pribadi (`@userinfobot`) maupun Chat ID grup (`getUpdates`), konfigurasi `.env` VPS, serta tes kirim dari menu Pengaturan ERP.
+
+### 2026-12-06 21:24 (UTC+7), Antigravity
+- Permintaan: implementasi fitur Auto Laporan Harian ke Telegram dengan pengaturan jam yang dapat diubah dari ERP (`lanjut buat`).
+- Dikerjakan:
+  - `src/modules/hr/types/index.ts` & `src/modules/hr/constants.ts`: menambah `TelegramSettings` (`enabled`, `chatId`, `morningEnabled`, `morningTime`, `eveningEnabled`, `eveningTime`, `includeHolidays`, `includeAttendance`, `includeOvertime`, `includeSaturdayReminder`) pada `HrSettings` & `DEFAULT_SETTINGS`.
+  - `src/modules/hr/pages/SettingsPage.tsx`: menambah tab **Laporan Telegram** (`TelegramTab`) untuk Owner mengatur jam 24h, Chat ID, konten laporan, dan tombol **Kirim Tes Sekarang** (`POST /telegram/test`).
+  - `bridge/x100c/server.mjs` & `bridge/x100c/.env.example`: menambah `initFirestoreClient()`, `buildDailyTelegramReport()`, `sendTelegramMessage()`, `startTelegramScheduler()` (membaca `hr_settings/main` setiap 30 detik & dedup di `hr_settings/telegram_state`), serta endpoint `POST /telegram/test`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus; `npm --prefix functions run sync-engine` lulus; `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 65 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
 ### 2026-12-06 21:20 (UTC+7), Antigravity
 - Permintaan: user akan melakukan push perubahan ke Git (`SEBENTAR SAYA MAU PUSH DULU KE GIT`).
 - Dikerjakan: memverifikasi `git status -s` (18 file modifikasi aman, tidak ada `.env` atau `serviceAccountKey.json` yang ikut) dan memberikan perintah `git add .`, `git commit`, `git push origin main`.

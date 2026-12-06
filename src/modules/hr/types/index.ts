@@ -158,7 +158,21 @@ export interface HrSettings {
     maxDailyHours: number;
     maxWeeklyHours: number;
   };
+  telegram?: TelegramSettings;
   updatedAt?: string;
+}
+
+export interface TelegramSettings {
+  enabled: boolean;
+  chatId: string;
+  morningEnabled: boolean;
+  morningTime: string; // HH:mm WIB
+  eveningEnabled: boolean;
+  eveningTime: string; // HH:mm WIB
+  includeHolidays: boolean;
+  includeAttendance: boolean;
+  includeOvertime: boolean;
+  includeSaturdayReminder: boolean;
 }
 
 // ---------- Absensi ----------

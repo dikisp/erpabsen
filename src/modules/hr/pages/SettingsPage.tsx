@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Plus, RotateCcw, Trash2, UserPlus } from 'lucide-react';
-import type { Holiday, HrSettings, OvertimeTier, Role } from '../types';
-import { ROLE_LABEL } from '../constants';
+import { Plus, RotateCcw, Send, Trash2, UserPlus } from 'lucide-react';
+import type { FingerprintDevice, Holiday, HrSettings, OvertimeTier, Role, TelegramSettings } from '../types';
+import { DEFAULT_SETTINGS, ROLE_LABEL } from '../constants';
 import { fmtDateId } from '../utils/format';
 import { saveHolidays, saveSettings } from '../services/settingsService';
 import { createLoginUser, updateLoginUser, type LoginUserDoc } from '../services/userService';
@@ -12,7 +12,7 @@ import { useHr } from '../hooks/HrProvider';
 import { Alert, Badge, Button, Card, Checkbox, Field, Input, Modal, PageHeader, Select, Spinner, Table, Tabs, Td, Th, useAction } from '@/components/ui';
 import { EmployeeSelect, SectionTitle } from '../components/shared';
 
-type Tab = 'general' | 'overtime' | 'leave' | 'penalty' | 'holidays' | 'users' | 'data';
+type Tab = 'general' | 'overtime' | 'leave' | 'penalty' | 'telegram' | 'holidays' | 'users' | 'data';
 
 export default function SettingsPage() {
   const { settings, holidays, can, user } = useHr();
@@ -53,7 +53,7 @@ export default function SettingsPage() {
         actions={canEdit && tab !== 'holidays' && tab !== 'data' && tab !== 'users' && <><Button variant="secondary" disabled={!dirty} onClick={() => setS(settings)}>Batalkan</Button><Button disabled={!dirty} loading={busy} onClick={() => run(() => saveSettings(user, s), 'Pengaturan disimpan')}>Simpan Pengaturan</Button></>}
       />
       {!canEdit && <Alert className="mb-4">Mode lihat saja — hanya Owner yang dapat mengubah pengaturan HR.</Alert>}
-      <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: 'general', label: 'Umum' }, { key: 'overtime', label: 'Lembur' }, { key: 'leave', label: 'Izin, Sakit & Cuti' }, { key: 'penalty', label: 'Denda Keterlambatan' }, { key: 'holidays', label: 'Hari Libur' }, ...(user.role === 'OWNER' ? [{ key: 'users' as Tab, label: 'Akun & Peran' }] : []), ...(isDemoMode ? [{ key: 'data' as Tab, label: 'Data Demo' }] : [])]} />
+      <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: 'general', label: 'Umum' }, { key: 'overtime', label: 'Lembur' }, { key: 'leave', label: 'Izin, Sakit & Cuti' }, { key: 'penalty', label: 'Denda Keterlambatan' }, { key: 'telegram', label: 'Laporan Telegram' }, { key: 'holidays', label: 'Hari Libur' }, ...(user.role === 'OWNER' ? [{ key: 'users' as Tab, label: 'Akun & Peran' }] : []), ...(isDemoMode ? [{ key: 'data' as Tab, label: 'Data Demo' }] : [])]} />
 
       {tab === 'general' && (
         <Card className="max-w-2xl space-y-4">
@@ -131,6 +131,14 @@ export default function SettingsPage() {
         </Card>
       )}
 
+      {tab === 'telegram' && (
+        <TelegramTab
+          tg={s.telegram ?? DEFAULT_SETTINGS.telegram!}
+          canEdit={canEdit}
+          onChange={(patch) => upd('telegram', { ...(s.telegram ?? DEFAULT_SETTINGS.telegram!), ...patch })}
+        />
+      )}
+
       {tab === 'holidays' && (
         <Card className="max-w-2xl">
           <Alert tone="info" className="mb-4">Hari libur nasional bergerak (Idul Fitri, Nyepi, cuti bersama, dll.) harus diinput sesuai SKB 3 Menteri tahun berjalan. Lembur di hari libur resmi memakai tarif hari libur.</Alert>
@@ -163,6 +171,97 @@ export default function SettingsPage() {
         </Card>
       )}
     </>
+  );
+}
+
+function TelegramTab({ tg, canEdit, onChange }: { tg: TelegramSettings; canEdit: boolean; onChange: (patch: Partial<TelegramSettings>) => void }) {
+  const { data: devices } = useCollection<FingerprintDevice>(COL.devices);
+  const bridgeUrl = devices.find((d) => (d.adapter === 'X100C' || d.adapter === 'HTTP_API') && d.endpoint)?.endpoint ?? '';
+  const [endpoint, setEndpoint] = useState('');
+  const [token, setToken] = useState('');
+  const [testKind, setTestKind] = useState<'morning' | 'evening'>('evening');
+  const { busy, run } = useAction();
+  const targetUrl = (endpoint || bridgeUrl).replace(/\/+$/, '');
+
+  return (
+    <div className="max-w-3xl space-y-4">
+      <Alert tone="info" title="Jadwal otomatis dijalankan oleh Bridge VPS 24/7">
+        Perubahan jam kirim yang disimpan di sini langsung dibaca oleh server VPS tanpa perlu restart. Token bot (<code>TELEGRAM_BOT_TOKEN</code>) disimpan aman di file <code>.env</code> VPS, bukan di browser.
+      </Alert>
+
+      <Card className="space-y-4">
+        <Checkbox disabled={!canEdit} checked={tg.enabled} onChange={(v) => onChange({ enabled: v })} label={<b>Aktifkan laporan harian otomatis ke Telegram</b>} />
+        <Field label="Telegram Chat ID" hint="ID grup atau chat pribadi tujuan. Jika dikosongkan, memakai TELEGRAM_CHAT_ID di .env VPS.">
+          <Input disabled={!canEdit} value={tg.chatId} onChange={(e) => onChange({ chatId: e.target.value })} placeholder="Contoh: -1001234567890 atau 987654321" />
+        </Field>
+      </Card>
+
+      <Card className="space-y-4">
+        <SectionTitle>Jadwal Pengiriman (WIB, 24 jam)</SectionTitle>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+            <Checkbox disabled={!canEdit} checked={tg.morningEnabled} onChange={(v) => onChange({ morningEnabled: v })} label="Kirim Laporan Pagi" />
+            <Field label="Jam kirim pagi (WIB)">
+              <Input type="time" disabled={!canEdit || !tg.morningEnabled} value={tg.morningTime} onChange={(e) => onChange({ morningTime: e.target.value })} />
+            </Field>
+          </div>
+          <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+            <Checkbox disabled={!canEdit} checked={tg.eveningEnabled} onChange={(v) => onChange({ eveningEnabled: v })} label="Kirim Laporan Akhir Hari" />
+            <Field label="Jam kirim akhir hari (WIB)">
+              <Input type="time" disabled={!canEdit || !tg.eveningEnabled} value={tg.eveningTime} onChange={(e) => onChange({ eveningTime: e.target.value })} />
+            </Field>
+          </div>
+        </div>
+        <Checkbox disabled={!canEdit} checked={tg.includeHolidays} onChange={(v) => onChange({ includeHolidays: v })} label="Kirim laporan juga pada hari Minggu / hari libur resmi" />
+      </Card>
+
+      <Card className="space-y-3">
+        <SectionTitle>Isi Laporan</SectionTitle>
+        <Checkbox disabled={!canEdit} checked={tg.includeAttendance} onChange={(v) => onChange({ includeAttendance: v })} label="Ringkasan Kehadiran (hadir, terlambat + nama, sakit/izin/cuti, belum tap pulang, tidak hadir)" />
+        <Checkbox disabled={!canEdit} checked={tg.includeOvertime} onChange={(v) => onChange({ includeOvertime: v })} label="Ringkasan Lembur (disetujui, hadir lembur, lembur selesai, belum tap pulang, perlu pemeriksaan)" />
+        <Checkbox disabled={!canEdit} checked={tg.includeSaturdayReminder} onChange={(v) => onChange({ includeSaturdayReminder: v })} label="Pengingat Verifikasi Absensi &amp; Hitung Payroll setiap Sabtu malam" />
+      </Card>
+
+      <Card className="space-y-3">
+        <SectionTitle>Tes Kirim Laporan Sekarang</SectionTitle>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="URL Bridge VPS" className="sm:col-span-2">
+            <Input value={endpoint || bridgeUrl} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://... (otomatis dari perangkat X100-C)" />
+          </Field>
+          <Field label="Jenis laporan">
+            <Select value={testKind} onChange={(e) => setTestKind(e.target.value as 'morning' | 'evening')}>
+              <option value="evening">Laporan Akhir Hari</option>
+              <option value="morning">Laporan Pagi</option>
+            </Select>
+          </Field>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+          <Field label="Token Bridge (opsional)" hint="Diisi bila BRIDGE_TOKEN aktif di .env VPS.">
+            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Token bridge" />
+          </Field>
+          <Button
+            icon={<Send className="h-4 w-4" />}
+            loading={busy}
+            disabled={!targetUrl}
+            onClick={() => run(async () => {
+              const res = await fetch(`${targetUrl}/telegram/test`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {}),
+                },
+                body: JSON.stringify({ kind: testKind, chatId: tg.chatId.trim() || undefined }),
+              });
+              const body = await res.json().catch(() => ({}));
+              if (!res.ok || body.ok === false) throw new Error(body.error || `Bridge menjawab HTTP ${res.status}`);
+              return body;
+            }, 'Laporan tes terkirim ke Telegram')}
+          >
+            Kirim Tes Sekarang
+          </Button>
+        </div>
+      </Card>
+    </div>
   );
 }
 

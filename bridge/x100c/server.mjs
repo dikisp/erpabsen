@@ -352,6 +352,26 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/telegram/test' && req.method === 'POST') {
+    try {
+      const fsDb = initFirestoreClient();
+      if (!fsDb) {
+        return sendJson(res, 400, { ok: false, error: 'Firestore Admin belum aktif di bridge VPS (serviceAccountKey.json belum ada).' });
+      }
+      const body = await readJsonBody(req);
+      const kind = body.kind === 'morning' ? 'morning' : 'evening';
+      const settingsSnap = await fsDb.collection('hr_settings').doc('main').get();
+      const settings = settingsSnap.exists ? settingsSnap.data() : {};
+      const tg = settings?.telegram || {};
+      const chatId = String(body.chatId || tg.chatId || process.env.TELEGRAM_CHAT_ID || '').trim();
+      const text = await buildDailyTelegramReport(fsDb, kind, settings);
+      await sendTelegramMessage(text, chatId);
+      return sendJson(res, 200, { ok: true, kind, chatId });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: `Gagal mengirim laporan Telegram: ${formatErr(err)}` });
+    }
+  }
+
   if (url.pathname === '/attendance/logs' && req.method === 'GET') {
     try {
       const since = url.searchParams.get('since') || undefined;
@@ -408,20 +428,232 @@ function mapStatusToType(raw) {
   return 'PUNCH';
 }
 
-function startFirestoreAutoSync() {
+function initFirestoreClient() {
   const saSetting = (process.env.FIREBASE_SERVICE_ACCOUNT || './serviceAccountKey.json').trim();
   const saPath = path.isAbsolute(saSetting) ? saSetting : path.join(dir, saSetting);
+  if (!fs.existsSync(saPath)) return null;
+  if (!getApps().length) {
+    const serviceAccount = JSON.parse(fs.readFileSync(saPath, 'utf8'));
+    initializeApp({ credential: cert(serviceAccount) });
+  }
+  return getFirestore();
+}
+
+function getWibNow() {
+  const d = new Date(Date.now() + 7 * 3600_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
+    hhmm: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`,
+    dow: d.getUTCDay(),
+  };
+}
+
+function fmtWibTime(iso) {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '—';
+  const d = new Date(ms + 7 * 3600_000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+async function sendTelegramMessage(text, overrideChatId) {
+  const token = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = String(overrideChatId || process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!token) throw new Error('TELEGRAM_BOT_TOKEN belum diisi di .env VPS.');
+  if (!chatId) throw new Error('Chat ID Telegram belum diisi (di ERP Pengaturan atau .env VPS).');
+
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(data.description || `Telegram API HTTP ${res.status}`);
+  }
+  return data;
+}
+
+async function buildDailyTelegramReport(fsDb, kind, settings) {
+  const { date, hhmm, dow } = getWibNow();
+  const tg = settings?.telegram || {};
+  const includeAtt = tg.includeAttendance !== false;
+  const includeOt = tg.includeOvertime !== false;
+  const includeSat = tg.includeSaturdayReminder !== false;
+  const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
+  const lateTol = Number(settings?.lateToleranceMinutes ?? 10);
+
+  const [empSnap, recSnap, logSnap, otSnap, leaveSnap, schSnap] = await Promise.all([
+    fsDb.collection('employees').get(),
+    fsDb.collection('attendance_records').where('date', '==', date).get(),
+    fsDb.collection('attendance_logs').where('timestamp', '>=', `${date}T00:00:00+07:00`).get(),
+    fsDb.collection('overtime_requests').where('date', '==', date).get(),
+    fsDb.collection('leave_requests').where('endDate', '>=', date).get(),
+    fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get(),
+  ]);
+
+  const schedule = schSnap.empty ? { startTime: '09:00', endTime: '21:00', workDays: [1, 2, 3, 4, 5, 6] } : schSnap.docs[0].data();
+  const activeEmps = empSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((e) => e.startDate <= date && (e.endDate ? e.endDate >= date : e.active !== false));
+
+  const recByEmp = new Map(recSnap.docs.map((d) => [d.data().employeeId, d.data()]));
+  const leaveByEmp = new Map();
+  for (const d of leaveSnap.docs) {
+    const l = d.data();
+    if (l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date) {
+      leaveByEmp.set(l.employeeId, l);
+    }
+  }
+
+  // Fallback tap mentah hari ini (jika attendance_records belum diproses oleh web)
+  const firstTapByEmp = new Map();
+  const [sh, sm] = String(schedule.startTime || '09:00').split(':').map(Number);
+  const startMin = (sh || 9) * 60 + (sm || 0);
+  const logs = logSnap.docs.map((d) => d.data()).sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+  for (const l of logs) {
+    if (!l.employeeId) continue;
+    const ms = Date.parse(l.timestamp);
+    if (Number.isNaN(ms)) continue;
+    const w = new Date(ms + 7 * 3600_000);
+    if (w.getUTCHours() < cutoffHour) continue;
+    if (!firstTapByEmp.has(l.employeeId)) {
+      firstTapByEmp.set(l.employeeId, { iso: l.timestamp, min: w.getUTCHours() * 60 + w.getUTCMinutes() });
+    }
+  }
+
+  const lines = [
+    `📊 HOMYPACK ERP — ${kind === 'morning' ? 'Laporan Pagi' : 'Laporan Akhir Hari'}`,
+    `📅 Tanggal: ${date} (${hhmm} WIB)`,
+    `👥 Karyawan aktif: ${activeEmps.length}`,
+  ];
+
+  if (includeAtt) {
+    let hadir = 0;
+    const lateList = [];
+    const leaveList = [];
+    const notOutList = [];
+    const notInList = [];
+
+    for (const e of activeEmps) {
+      const r = recByEmp.get(e.id);
+      const lv = leaveByEmp.get(e.id);
+      if (lv) {
+        leaveList.push(`${e.fullName} (${lv.type})`);
+        continue;
+      }
+      if (r) {
+        if (r.clockIn) {
+          hadir++;
+          if (r.status === 'LATE' && r.lateMinutes > 0) lateList.push(`${e.fullName} (+${r.lateMinutes}m)`);
+          if (!r.clockOut && kind === 'evening') notOutList.push(`${e.fullName} (masuk ${fmtWibTime(r.clockIn)})`);
+        } else {
+          notInList.push(e.fullName);
+        }
+      } else {
+        const tap = firstTapByEmp.get(e.id);
+        if (tap) {
+          hadir++;
+          const diff = tap.min - startMin;
+          if (diff > lateTol) lateList.push(`${e.fullName} (+${diff}m)`);
+          if (kind === 'evening') notOutList.push(`${e.fullName} (masuk ${fmtWibTime(tap.iso)})`);
+        } else {
+          notInList.push(e.fullName);
+        }
+      }
+    }
+
+    lines.push('');
+    lines.push('🕒 KEHADIRAN:');
+    lines.push(`• Hadir: ${hadir} · Izin/Sakit/Cuti: ${leaveList.length} · Belum/Tidak Hadir: ${notInList.length}`);
+    if (lateList.length) lines.push(`• Terlambat (${lateList.length}): ${lateList.join(', ')}`);
+    if (leaveList.length) lines.push(`• Izin/Sakit/Cuti: ${leaveList.join(', ')}`);
+    if (kind === 'evening' && notOutList.length) lines.push(`• Belum Tap Pulang (${notOutList.length}): ${notOutList.join(', ')}`);
+    if (notInList.length && notInList.length <= 15) lines.push(`• ${kind === 'morning' ? 'Belum Tap Masuk' : 'Tidak Hadir'} (${notInList.length}): ${notInList.join(', ')}`);
+  }
+
+  if (includeOt) {
+    const ots = otSnap.docs.map((d) => d.data());
+    lines.push('');
+    lines.push('🌙 LEMBUR HARI INI:');
+    if (ots.length === 0) {
+      lines.push('• Tidak ada pengajuan lembur.');
+    } else {
+      for (const o of ots) {
+        const st = o.status !== 'APPROVED' ? o.status : (o.attendanceStatus || o.verification || 'APPROVED');
+        const act = o.actualStart || o.actualEnd ? ` | aktual ${fmtWibTime(o.actualStart)}–${fmtWibTime(o.actualEnd)}` : '';
+        lines.push(`• ${o.employeeName} (${o.plannedStart}–${o.plannedEnd}) [${st}]${act}`);
+      }
+    }
+  }
+
+  if (includeSat && dow === 6 && kind === 'evening') {
+    lines.push('');
+    lines.push('💰 PENGINGAT SABTU: Jangan lupa verifikasi absensi Sabtu & proses Payroll Mingguan di ERP.');
+  }
+
+  return lines.join('\n');
+}
+
+function startTelegramScheduler(fsDb) {
+  const sentMemory = new Set();
+  const check = async () => {
+    try {
+      if (!String(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return;
+      const settingsSnap = await fsDb.collection('hr_settings').doc('main').get();
+      if (!settingsSnap.exists) return;
+      const settings = settingsSnap.data() || {};
+      const tg = settings.telegram;
+      if (!tg || !tg.enabled) return;
+
+      const { date, hhmm, dow } = getWibNow();
+      if (!tg.includeHolidays) {
+        const [schSnap, holSnap] = await Promise.all([
+          fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get(),
+          fsDb.collection('hr_settings').doc('holidays').get(),
+        ]);
+        const workDays = schSnap.empty ? [1, 2, 3, 4, 5, 6] : (schSnap.docs[0].data().workDays || [1, 2, 3, 4, 5, 6]);
+        const holidays = holSnap.exists ? (holSnap.data().items || []) : [];
+        if (!workDays.includes(dow) || holidays.some((h) => h.date === date)) return;
+      }
+
+      const targets = [];
+      if (tg.morningEnabled && tg.morningTime === hhmm) targets.push('morning');
+      if (tg.eveningEnabled && tg.eveningTime === hhmm) targets.push('evening');
+      if (!targets.length) return;
+
+      const stateRef = fsDb.collection('hr_settings').doc('telegram_state');
+      const stateSnap = await stateRef.get().catch(() => null);
+      const stateData = stateSnap?.exists ? stateSnap.data() || {} : {};
+
+      for (const kind of targets) {
+        const key = `${date}_${kind}`;
+        if (sentMemory.has(key) || stateData[key]) continue;
+        sentMemory.add(key);
+        const text = await buildDailyTelegramReport(fsDb, kind, settings);
+        await sendTelegramMessage(text, tg.chatId);
+        await stateRef.set({ [key]: new Date().toISOString() }, { merge: true }).catch(() => undefined);
+        console.log(`[Telegram] Laporan ${kind} (${date} ${hhmm} WIB) terkirim.`);
+      }
+    } catch (err) {
+      console.error('[Telegram] Gagal kirim laporan terjadwal:', formatErr(err));
+    }
+  };
+  setInterval(() => void check(), 30_000);
+}
+
+function startFirestoreAutoSync() {
   const intervalSec = Number(process.env.AUTO_SYNC_SECONDS ?? 30);
-  if (!intervalSec || intervalSec <= 0 || !fs.existsSync(saPath)) {
+  const fsDb = initFirestoreClient();
+  if (!fsDb) {
     console.log('[AutoSync] Nonaktif (taruh serviceAccountKey.json di folder bridge untuk mengaktifkan sinkronisasi 24/7 ke Firestore).');
     return;
   }
+  startTelegramScheduler(fsDb);
+  if (!intervalSec || intervalSec <= 0) return;
 
-  const serviceAccount = JSON.parse(fs.readFileSync(saPath, 'utf8'));
-  if (!getApps().length) {
-    initializeApp({ credential: cert(serviceAccount) });
-  }
-  const fsDb = getFirestore();
   const deviceId = (process.env.DEVICE_ID || 'DEV-X100C-01').trim();
   let running = false;
 

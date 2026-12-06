@@ -54,6 +54,18 @@ export const DEFAULT_SETTINGS: HrSettings = {
   },
   latePenalty: { enabled: false, mode: 'PER_MINUTE', amount: 0, basis: '' },
   legal: { maxDailyHours: 7, maxWeeklyHours: 40 },
+  telegram: {
+    enabled: false,
+    chatId: '',
+    morningEnabled: false,
+    morningTime: '09:30',
+    eveningEnabled: true,
+    eveningTime: '21:15',
+    includeHolidays: false,
+    includeAttendance: true,
+    includeOvertime: true,
+    includeSaturdayReminder: true,
+  },
 };
 
 export const DEFAULT_SCHEDULE: WorkSchedule = {
