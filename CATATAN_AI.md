@@ -16,6 +16,85 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-07 03:42 (UTC+7), Antigravity
+- Permintaan: perintah Git untuk upload perubahan terbaru (`bantu perintahnya aja mau uploade ke git biar hemat token`).
+- Dikerjakan: memberikan perintah `git add .`, `git commit`, dan `git push origin main` untuk PowerShell serta `pm2 restart x100c-bridge` untuk VPS.
+
+### 2026-12-07 03:33 (UTC+7), Antigravity
+- Permintaan: buat notifikasi pengajuan lembur & izin/sakit/cuti ke grup Owner menjadi 2-arah dengan tombol Setujui / Tolak langsung di Telegram.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `inline_keyboard` (`✅ Setujui` / `❌ Tolak`) pada notifikasi pengajuan baru `overtime_requests` (`mgr_ot_app` / `mgr_ot_rej`) dan `leave_requests` (`mgr_lv_app` / `mgr_lv_rej`) ke grup Owner; saat diklik oleh chat terdaftar (`isAllowedChat`), status langsung diperbarui di Firestore (termasuk membentuk `overtimeSchedule` saat lembur disetujui), mencatat audit log, menghapus tombol agar tidak diklik ganda, serta otomatis mengirim hasil keputusan ke grup Owner dan Telegram pribadi karyawan.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 03:32 (UTC+7), Antigravity
+- Permintaan: tambahkan pemberitahuan ke karyawan saat pengajuan lembur/izin disetujui atau ditolak Owner.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: memperbarui `startRealtimeTelegramNotifiers()` agar selain mengirim ke grup Owner, sistem juga mengecek `employees/{employeeId}.telegramChatId` dan mengirim pesan langsung ke Telegram karyawan ketika pengajuan **Lembur** (`APPROVED`, `REJECTED`, `VERIFIED`) maupun **Izin/Sakit/Cuti** (`APPROVED`, `REJECTED`) diputuskan beserta catatan/alasannya.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 03:27 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah menu karyawan akan bentrok dengan menu di grup Owner (`menu juga ada di gorup owner apakah tidak akan bentrok ?`).
+- Dikerjakan: mengonfirmasi pemisahan di `bridge/x100c/server.mjs` — menu Owner (`TELEGRAM_MENU_KEYBOARD`: `/laporan`, `/pagi`, `/absensi`, `/lembur`, `/status`) aktif untuk chat terdaftar/grup, sedangkan menu & wizard karyawan (`EMPLOYEE_MENU_KEYBOARD`: `/ajukanlembur`, `/ajukanizin`, `/riwayatlembur`, `/riwayatizin`) hanya aktif di `chatType === 'private'` sehingga tidak bentrok.
+
+### 2026-12-07 03:25 (UTC+7), Antigravity
+- Permintaan: buat menu karyawan di Telegram berisi pengajuan izin/sakit/cuti & lembur serta riwayat keduanya.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `EMPLOYEE_MENU_KEYBOARD` & `sendEmployeeMenu()` (tampil otomatis saat karyawan terdaftar mengetik `/menu` atau `/start`), wizard interaktif `/ajukanizin` (`lv_type`, `lv_start`, `lv_days`, `lv_cancel`, + alasan → simpan ke `leave_requests` + audit log `LEAVE_REQUEST`), serta `/riwayatlembur` dan `/riwayatizin` (menampilkan 10 pengajuan terakhir milik karyawan beserta status persetujuan/kehadiran).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 03:23 (UTC+7), Antigravity
+- Permintaan: tambahkan perintah `/ajukanlembur` di Telegram dengan pilihan waktu interaktif dan input keterangan.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan wizard interaktif `/ajukanlembur` (dan `/batal`) berbasis `inline_keyboard` & `callback_query` (`ot_date`, `ot_start`, `ot_end`, `ot_cancel`, plus dukungan ketik jam manual `HH:mm`) lalu input keterangan/alasan lembur; menyimpan ke `overtime_requests` (`status: 'PENDING'`) + audit log `OVERTIME_REQUEST`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 03:21 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah karyawan bisa mengajukan lembur langsung dari Telegram (`karyawan bisa ajukan lembur dari telegram ?`).
+- Dikerjakan: menjelaskan bahwa fitur tersebut belum ada namun dapat dibuat langsung di `bridge/x100c/server.mjs` (untuk karyawan yang sudah menautkan `telegramChatId`, menyimpan ke `overtime_requests` berstatus `PENDING` + notifikasi ke Owner), sambil mengingatkan untuk cek status bot di VPS terlebih dahulu.
+
+### 2026-12-07 03:09 (UTC+7), Antigravity
+- Permintaan: bot Telegram masih belum merespons setelah instruksi sebelumnya (`telegram bot belum respon`).
+- Dikerjakan: meminta hasil `grep -c telegramRequest /opt/x100c-bridge/server.mjs` dan `pm2 logs x100c-bridge --lines 25 --nostream` di VPS untuk memastikan file terbaru sudah terpasang dan melihat pesan error spesifik.
+
+### 2026-12-07 03:07 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah ada perintah yang perlu dijalankan di PowerShell (`di powershell tidak peru adaperintah?`).
+- Dikerjakan: menjelaskan perintah `scp` di PowerShell (bila upload langsung ke `/opt/x100c-bridge/server.mjs`) lalu `pm2 restart x100c-bridge` di VPS; tidak ada `npm install` atau perubahan `.env`.
+
+### 2026-12-07 03:06 (UTC+7), Antigravity
+- Permintaan: memperbaiki error `[TelegramBot] Polling error: fetch failed` di VPS.
+- Dikerjakan: mengganti `fetch()` pada `sendTelegramMessage` dan `getUpdates` polling di `bridge/x100c/server.mjs` dengan `telegramRequest()` berbasis `node:https` dengan `family: 4` (memaksa koneksi IPv4 ke `api.telegram.org` + timeout 35 detik) agar tidak gagal akibat IPv6/undici di VPS.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 03:03 (UTC+7), Antigravity
+- Permintaan: user sudah update tetapi bot Telegram belum merespons (`sudah di update tapi telegram belum respon`).
+- Dikerjakan: meminta output `pm2 logs x100c-bridge --lines 40 --nostream` dari VPS untuk mengecek apakah `/opt/x100c-bridge/server.mjs` sudah memuat `[TelegramBot] Listener perintah manual aktif` atau ada error `getUpdates` (401/409/network).
+
+### 2026-12-07 02:56 (UTC+7), Antigravity
+- Permintaan: buat fitur auto-daftar karyawan via bot Telegram hanya dengan mengetik nama depan (`buatlkan fiturn tersebut`).
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `tryAutoRegisterEmployee()` di `startTelegramBotListener()` untuk chat pribadi (`private`) atau `/daftar <nama/kode/PIN>`. Mencocokkan karyawan aktif secara cerdas (nama depan, nama lengkap, kode `HMP-xxxx`, atau PIN fingerprint), otomatis menyimpan `telegramChatId` ke Firestore `employees/{id}` + audit log `TELEGRAM_SELF_LINK`, dan meminta konfirmasi bila ada lebih dari 1 karyawan bernama sama.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 02:55 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah karyawan bisa otomatis terdaftar hanya dengan mengetik nama depan di bot Telegram (mis. `iwan`).
+- Dikerjakan: menjelaskan mekanisme pencocokan nama di private chat bot (otomatis tertaut bila unik 1 karyawan aktif, meminta pilih nama lengkap/kode `HMP-xxxx` bila ada nama ganda, dan hanya berjalan di `private` chat).
+
+### 2026-12-07 02:54 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah bot bisa mengirim chat ke karyawan tanpa mendaftarkan `chat_id`.
+- Dikerjakan: menjelaskan batasan resmi Telegram Bot API (wajib `chat_id` dan karyawan harus klik Start dulu agar bot diizinkan mengirim pesan), serta menawarkan solusi **auto-daftar mandiri** via perintah bot seperti `/daftar <PIN>` atau `/daftar <NO_HP>` agar Admin tidak perlu input Chat ID manual di web.
+
+### 2026-12-07 02:52 (UTC+7), Antigravity
+- Permintaan: user mengisi `dayCutoffHour = 3` (`3 cutoff`).
+- Dikerjakan: mengingatkan bahwa dengan cut-off `3` (`03:00 WIB`), tap pukul `02:52 WIB` masih masuk hari kemarin (`06 Des`); tap hari Senin (`07 Des`) baru masuk mulai `03:00 WIB` (atau isi `2`/`0` bila ingin langsung tes sekarang).
+
+### 2026-12-07 02:51 (UTC+7), Antigravity
+- Permintaan: nilai yang harus diisi pada kolom Cut-off hari bisnis (`di isi cut off nya`).
+- Dikerjakan: mengarahkan isi `0` (atau `2`) di **Pengaturan -> Umum -> Cut-off hari bisnis (jam WIB)** untuk uji coba pukul `02:51 WIB`, lalu kembalikan ke `5` untuk operasional normal.
+
+### 2026-12-07 02:51 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah absen yang dilakukan pukul `02:50 WIB` (dini hari `2026-12-07`) bisa dianggap masuk hari Senin.
+- Dikerjakan: menjelaskan aturan `businessDate()` dan `resolveSessionWindows()` di `AttendanceEngine.ts` berdasarkan `settings.dayCutoffHour` (default `05:00 WIB` → tap `02:50 WIB` masih masuk sesi pulang hari sebelumnya `2026-12-06`, sedangkan tap masuk hari Senin `2026-12-07` baru aktif mulai `05:00 WIB` kecuali `dayCutoffHour` diubah di Pengaturan).
+
 ### 2026-12-07 02:45 (UTC+7), Antigravity
 - Permintaan: bantu commit dan push perubahan terbaru ke Git (`bantu push git dulu`).
 - Dikerjakan: memverifikasi `git status -s` (aman, tanpa `.env` atau `serviceAccountKey.json`), melakukan `git add .`, `git commit`, dan `git push origin main`.
