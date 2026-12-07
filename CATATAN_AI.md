@@ -10,11 +10,58 @@
 - Verifikasi terakhir: `tsc --noEmit` lulus, `node --check bridge/x100c/server.mjs` lulus, `node scripts/smoke.mjs` lulus (53 engine + 53 smoke).
 
 ## Langkah berikutnya
-- User menjalankan `git add .`, `git commit`, dan `git push -u origin main` ke `https://github.com/dikisp/erpabsen.git` sesuai panduan.
-- Deploy pembaruan frontend & `firestore.rules` ke Firebase Hosting (`npm run build` lalu `firebase deploy --only hosting,firestore:rules`) jika ingin dipakai online.
+- Upload `bridge/x100c/server.mjs` ke VPS (`scp bridge\x100c\server.mjs root@100.82.57.127:/opt/x100c-bridge`) dan `pm2 restart x100c-bridge` agar perbaikan kuota Firestore (`knownTapKeys` + cache), aturan 1 Chat ID, format laporan baru, dan menu `/cekabsen` langsung aktif.
+- Deploy frontend (`npm run build` + `firebase deploy --only hosting`) agar validasi 1 Telegram Chat ID juga aktif di web.
+- Jalankan `git add .`, `git commit`, dan `git push origin main` ke `https://github.com/dikisp/erpabsen.git`.
 - Tawarkan perbaikan bug normalisasi ID fingerprint berawalan nol di `processRange` & `employeeService` (temuan log `04:03`); tunggu persetujuan user.
 
 ## Log (terbaru di atas)
+
+### 2026-12-07 13:20 (UTC+7), Antigravity
+- Permintaan: user meminta panduan perintah `git push`.
+- Dikerjakan: memeriksa `git status` (`main`, 5 file termodifikasi: `.gitignore`, `CATATAN_AI.md`, `bridge/x100c/server.mjs`, `src/modules/hr/pages/EmployeesPage.tsx`, `src/modules/hr/services/employeeService.ts`) dan memberikan perintah `git add`, `git commit`, dan `git push origin main`.
+
+### 2026-12-07 13:18 (UTC+7), Antigravity
+- Permintaan: maksimalkan efisiensi kuota Firestore supaya tidak boros.
+- Dikerjakan: mengoptimalkan `bridge/x100c/server.mjs`:
+  - Menambahkan persistensi cache `knownTapKeys` ke file lokal `.sync-cache.json` (maks. 30.000 entri) sehingga restart PM2 tidak membaca ulang ribuan `attendance_logs` dari Firestore.
+  - Menyatukan cache `getCachedMainSettings` (TTL 5 menit) dan `getCachedScheduleAndHolidays` (TTL 10 menit) untuk scheduler, bot listener, `/cekabsen`, dan `notifyNewTaps`.
+  - Menggunakan `getCachedEmployeeMaps` (TTL 3 menit) di `getEmpChatId` sehingga notifikasi lembur/izin tidak menambah read ke `employees`.
+  - Membatasi `onSnapshot` di `startRealtimeTelegramNotifiers` ke data aktif/terbaru saja (`overtime_requests` 14 hari, `leave_requests` 14 hari, `payroll_runs` 45 hari).
+  - Menambahkan `**/.sync-cache.json` ke `.gitignore`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-07 13:11 (UTC+7), Antigravity
+- Permintaan: Telegram tidak merespons dan muncul error `8 RESOURCE_EXHAUSTED: Quota exceeded.` saat tes Telegram.
+- Dikerjakan: menemukan akar masalah di `bridge/x100c/server.mjs` (`ingestLogsToFirestore` membaca ulang seluruh `employees` dan `attendance_logs` dari tanggal terlama di mesin setiap 30 detik, ditambah `startTelegramScheduler` membaca `hr_settings` setiap 30 detik, sehingga menghabiskan kuota 50.000 read/hari Spark). Menambahkan cache memori `knownTapKeys` + `getCachedEmployeeMaps` (TTL 2 menit, direset saat `/daftar`) serta cache konfigurasi `startTelegramScheduler` (TTL 2 menit) sehingga siklus 30 detik tanpa tap baru melakukan 0 read/write Firestore.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-07 13:06 (UTC+7), Antigravity
+- Permintaan: tambahkan menu di Telegram karyawan untuk cek status absen hari ini (apakah sudah masuk dan pulang).
+- Dikerjakan: menambahkan tombol & perintah `/cekabsen` (alias `/absensaya`) pada `EMPLOYEE_MENU_KEYBOARD`, `sendEmployeeMenu`, `sendEmployeeAttendanceStatus`, dan router pesan pribadi di `bridge/x100c/server.mjs` (membaca `attendance_records` dengan fallback ke `attendance_logs` hari ini + status izin/cuti).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-07 13:03 (UTC+7), Antigravity
+- Permintaan: urutkan daftar karyawan terlambat pada laporan Telegram dari menit terlambat paling sedikit ke paling besar.
+- Dikerjakan: memperbarui `buildDailyTelegramReport` di `bridge/x100c/server.mjs` agar `lateList` diurutkan naik berdasarkan menit keterlambatan (`a.minutes - b.minutes || a.name.localeCompare(b.name)`).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-07 12:57 (UTC+7), Antigravity
+- Permintaan: perbaiki teks laporan absen Telegram untuk Owner dan karyawan (tambahkan spasi, bold, dan bahasa yang lebih manusiawi & umum).
+- Dikerjakan: memperbarui `bridge/x100c/server.mjs` (`escHtml`, `fmtIndoDate`, `fmtOtStatusLabel`, `buildDailyTelegramReport`, scheduler & perintah `/laporan`, `/pagi`, `/absensi`, `/lembur`, serta `notifyNewTaps`) menggunakan `parse_mode: 'HTML'` dengan spasi antarbagian, daftar berpoin, format tanggal Indonesia, dan kalimat yang lebih ramah/umum.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-07 12:46 (UTC+7), Antigravity
+- Permintaan: perbaiki aturan Telegram karyawan agar 1 Chat ID hanya untuk 1 karyawan (hanya nama yang terakhir didaftarkan yang menerima laporan).
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `resolveLatestTelegramOwners` & `tsToMillis`; saat auto-daftar via bot (`tryAutoRegisterEmployee`), tautan `telegramChatId` di karyawan lama otomatis dilepas (`null`) dan menyimpan `telegramLinkedAt`; serta pada `findEmpByChatId`, `getEmpChatId`, dan `ingestLogsToFirestore`, hanya karyawan aktif terakhir untuk tiap `chatId` yang menerima notifikasi/laporan tap, lembur, dan izin.
+  - `src/modules/hr/services/employeeService.ts`: menambahkan `releaseDuplicateTelegramChatId` di `createEmployee` & `updateEmployee` plus `telegramLinkedAt` agar simpan dari web juga melepas `telegramChatId` lama.
+  - `src/modules/hr/pages/EmployeesPage.tsx`: memperbarui hint field Telegram Chat ID dan menampilkan info jika Chat ID sedang dipakai karyawan lain.
+- Verifikasi: `node --check bridge/x100c/server.mjs` dan `node ./node_modules/typescript/bin/tsc --noEmit` lulus (exit 0).
+
+### 2026-12-07 12:40 (UTC+7), Antigravity
+- Permintaan: user bertanya cara mengecek bahwa kedua jalur IP (`192.168.18.201:4370` dan `103.190.0.122:24483`) sama-sama berjalan.
+- Dikerjakan: menjelaskan cara verifikasi kedua jalur — tes `curl.exe` ke `/health` dan `/iclock/cdata?SN=TEST` pada `103.190.0.122:24483`, serta membaca `pm2 logs x100c-bridge --lines 30` untuk memastikan muncul `ok tcp` (jalur Pull `192.168.18.201:4370`) dan `[ADMS]` setelah tap jari (jalur Push `103.190.0.122:24483`).
 
 ### 2026-12-07 12:39 (UTC+7), Antigravity
 - Permintaan: user meminta bantuan perintah `git push`.

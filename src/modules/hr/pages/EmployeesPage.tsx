@@ -319,6 +319,8 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
     if (ok) onClose();
   };
   const dupFp = f.fingerprintId && employees.some((e) => e.fingerprintId === f.fingerprintId && e.id !== state.id && e.active);
+  const cleanTg = f.telegramChatId.trim();
+  const prevTgOwner = cleanTg ? employees.find((e) => (e.telegramChatId?.trim() || '') === cleanTg && e.id !== state.id) : undefined;
 
   return (
     <Modal open onClose={onClose} size="lg" title={editing ? 'Edit Karyawan' : 'Tambah Karyawan'} subtitle={editing ? state.id! : 'ID karyawan dibuat otomatis (HMP-0000)'}
@@ -341,7 +343,14 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
           <Field label="ID karyawan di mesin fingerprint" hint="PIN/User ID di perangkat. Harus unik." error={dupFp ? 'ID ini sudah dipakai karyawan aktif lain.' : undefined}>
             <Input value={f.fingerprintId} onChange={(e) => set('fingerprintId', e.target.value)} />
           </Field>
-          <Field label="Telegram Chat ID (opsional)" hint="Untuk notifikasi tap masuk/pulang ke karyawan. Karyawan bisa ketik /id di bot.">
+          <Field
+            label="Telegram Chat ID (opsional)"
+            hint={
+              prevTgOwner
+                ? `Sedang dipakai oleh ${prevTgOwner.fullName}; jika disimpan, tautan lama dilepas (1 Chat ID = 1 karyawan).`
+                : '1 Chat ID hanya untuk 1 karyawan. Jika dipakai lagi, otomatis pindah ke karyawan terbaru.'
+            }
+          >
             <Input value={f.telegramChatId} onChange={(e) => set('telegramChatId', e.target.value)} placeholder="Contoh: 8328599820" />
           </Field>
           <Field label="Upah harian (Rp)" required={!editing} hint={editing ? 'Ubah upah lewat tombol "Ubah Upah" (khusus Owner, tercatat di riwayat).' : 'Tercatat sebagai upah awal di riwayat.'}>

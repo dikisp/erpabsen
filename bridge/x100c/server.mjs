@@ -468,6 +468,46 @@ server.listen(BRIDGE_PORT, BRIDGE_HOST, () => {
 // ---------------- Auto-Sync 24/7 ke Firestore (tanpa Cloud Functions) ----------------
 const normPin = (s) => String(s ?? '').trim().replace(/^0+(?=\d)/, '');
 
+function tsToMillis(v) {
+  if (!v) return 0;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v.toMillis === 'function') return v.toMillis();
+  if (typeof v._seconds === 'number') return v._seconds * 1000;
+  const ms = Date.parse(String(v));
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/**
+ * Aturan 1 Telegram Chat ID = 1 karyawan:
+ * Jika ada >1 karyawan aktif yang masih memiliki chatId yang sama,
+ * hanya karyawan yang terakhir didaftarkan yang menerima laporan/notifikasi.
+ */
+function resolveLatestTelegramOwners(empList) {
+  const winnerByChat = new Map();
+  for (const emp of empList) {
+    if (!emp || emp.active === false) continue;
+    const chatId = String(emp.telegramChatId || '').trim();
+    if (!chatId) continue;
+    const score =
+      tsToMillis(emp.telegramLinkedAt) ||
+      tsToMillis(emp.updatedAt) ||
+      tsToMillis(emp.createdAt) ||
+      0;
+    const prev = winnerByChat.get(chatId);
+    const key = String(emp.code || emp.id || '');
+    if (!prev || score > prev.score || (score === prev.score && key > prev.key)) {
+      winnerByChat.set(chatId, { emp, score, key });
+    }
+  }
+  const chatIdByEmpId = new Map();
+  const empByChatId = new Map();
+  for (const [chatId, { emp }] of winnerByChat.entries()) {
+    chatIdByEmpId.set(emp.id, chatId);
+    empByChatId.set(chatId, emp);
+  }
+  return { chatIdByEmpId, empByChatId };
+}
+
 function buildEventId(deviceId, fp, timestampIso, type, deviceEventId) {
   const clean = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, '-');
   if (deviceEventId) return clean(`${deviceId}_E${deviceEventId}`);
@@ -563,6 +603,30 @@ async function sendTelegramMessage(text, overrideChatId, extra = {}) {
   return telegramRequest(token, 'sendMessage', { chat_id: chatId, text, disable_web_page_preview: true, ...extra });
 }
 
+const escHtml = (s) =>
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+function fmtIndoDate(dateStr) {
+  const ms = Date.parse(`${dateStr}T00:00:00+07:00`);
+  if (Number.isNaN(ms)) return String(dateStr || '');
+  const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  const d = new Date(ms + 7 * 3600_000);
+  return `${days[d.getUTCDay()]}, ${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+function fmtOtStatusLabel(o) {
+  if (o.status === 'PENDING') return 'Menunggu Persetujuan';
+  if (o.status === 'REJECTED') return 'Ditolak';
+  const sub = o.attendanceStatus || o.verification || '';
+  if (sub === 'VERIFIED' || sub === 'COMPLETED') return 'Selesai & Terverifikasi';
+  if (sub === 'IN_PROGRESS') return 'Sedang Berlangsung';
+  return 'Disetujui';
+}
+
 async function buildDailyTelegramReport(fsDb, kind, settings) {
   const { date, hhmm, dow } = getWibNow();
   const tg = settings?.telegram || {};
@@ -611,10 +675,11 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
     }
   }
 
+  const title = kind === 'morning' ? 'Laporan Absensi Pagi' : 'Laporan Absensi Akhir Hari';
   const lines = [
-    `📊 HOMYPACK ERP — ${kind === 'morning' ? 'Laporan Pagi' : 'Laporan Akhir Hari'}`,
-    `📅 Tanggal: ${date} (${hhmm} WIB)`,
-    `👥 Karyawan aktif: ${activeEmps.length}`,
+    `📊 <b>${title} — HOMYPACK</b>`,
+    `📅 ${escHtml(fmtIndoDate(date))} · Pukul <b>${escHtml(hhmm)} WIB</b>`,
+    `👥 Total Karyawan Aktif: <b>${activeEmps.length} orang</b>`,
   ];
 
   if (includeAtt) {
@@ -627,82 +692,135 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
     for (const e of activeEmps) {
       const r = recByEmp.get(e.id);
       const lv = leaveByEmp.get(e.id);
+      const name = escHtml(e.fullName);
       if (lv) {
-        leaveList.push(`${e.fullName} (${lv.type})`);
+        leaveList.push(`${name} (${escHtml(lv.type)})`);
         continue;
       }
       if (r) {
         if (r.clockIn) {
           hadir++;
-          if (r.status === 'LATE' && r.lateMinutes > 0) lateList.push(`${e.fullName} (+${r.lateMinutes}m)`);
-          if (!r.clockOut && kind === 'evening') notOutList.push(`${e.fullName} (masuk ${fmtWibTime(r.clockIn)})`);
+          if (r.status === 'LATE' && r.lateMinutes > 0) lateList.push({ name, minutes: r.lateMinutes });
+          if (!r.clockOut && kind === 'evening') notOutList.push(`${name} (masuk ${fmtWibTime(r.clockIn)})`);
         } else {
-          notInList.push(e.fullName);
+          notInList.push(name);
         }
       } else {
         const tap = firstTapByEmp.get(e.id);
         if (tap) {
           hadir++;
           const diff = tap.min - startMin;
-          if (diff > lateTol) lateList.push(`${e.fullName} (+${diff}m)`);
-          if (kind === 'evening') notOutList.push(`${e.fullName} (masuk ${fmtWibTime(tap.iso)})`);
+          if (diff > lateTol) lateList.push({ name, minutes: diff });
+          if (kind === 'evening') notOutList.push(`${name} (masuk ${fmtWibTime(tap.iso)})`);
         } else {
-          notInList.push(e.fullName);
+          notInList.push(name);
         }
       }
     }
 
+    const absentLabel = kind === 'morning' ? 'Belum Absen Masuk' : 'Tidak Hadir';
     lines.push('');
-    lines.push('🕒 KEHADIRAN:');
-    lines.push(`• Hadir: ${hadir} · Izin/Sakit/Cuti: ${leaveList.length} · Belum/Tidak Hadir: ${notInList.length}`);
-    if (lateList.length) lines.push(`• Terlambat (${lateList.length}): ${lateList.join(', ')}`);
-    if (leaveList.length) lines.push(`• Izin/Sakit/Cuti: ${leaveList.join(', ')}`);
-    if (kind === 'evening' && notOutList.length) lines.push(`• Belum Tap Pulang (${notOutList.length}): ${notOutList.join(', ')}`);
-    if (notInList.length && notInList.length <= 15) lines.push(`• ${kind === 'morning' ? 'Belum Tap Masuk' : 'Tidak Hadir'} (${notInList.length}): ${notInList.join(', ')}`);
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    lines.push('');
+    lines.push('🕒 <b>Ringkasan Kehadiran</b>');
+    lines.push(`  ✅ Hadir: <b>${hadir} orang</b>`);
+    lines.push(`  📝 Izin / Sakit / Cuti: <b>${leaveList.length} orang</b>`);
+    lines.push(`  ${kind === 'morning' ? '⏳' : '❌'} ${absentLabel}: <b>${notInList.length} orang</b>`);
+
+    if (lateList.length) {
+      lateList.sort((a, b) => a.minutes - b.minutes || a.name.localeCompare(b.name));
+      lines.push('');
+      lines.push(`⏰ <b>Datang Terlambat (${lateList.length} orang)</b>`);
+      for (const item of lateList) lines.push(`  • ${item.name} (terlambat ${item.minutes} menit)`);
+    }
+    if (leaveList.length) {
+      lines.push('');
+      lines.push(`📝 <b>Izin / Sakit / Cuti (${leaveList.length} orang)</b>`);
+      for (const item of leaveList) lines.push(`  • ${item}`);
+    }
+    if (kind === 'evening' && notOutList.length) {
+      lines.push('');
+      lines.push(`🚪 <b>Belum Absen Pulang (${notOutList.length} orang)</b>`);
+      for (const item of notOutList) lines.push(`  • ${item}`);
+    }
+    if (notInList.length && notInList.length <= 20) {
+      lines.push('');
+      lines.push(`${kind === 'morning' ? '⏳' : '❌'} <b>${absentLabel} (${notInList.length} orang)</b>`);
+      for (const item of notInList) lines.push(`  • ${item}`);
+    }
   }
 
   if (includeOt) {
     const ots = otSnap.docs.map((d) => d.data());
     lines.push('');
-    lines.push('🌙 LEMBUR HARI INI:');
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    lines.push('');
+    lines.push('🌙 <b>Jadwal &amp; Catatan Lembur Hari Ini</b>');
     if (ots.length === 0) {
-      lines.push('• Tidak ada pengajuan lembur.');
+      lines.push('  • Tidak ada pengajuan lembur hari ini.');
     } else {
       for (const o of ots) {
-        const st = o.status !== 'APPROVED' ? o.status : (o.attendanceStatus || o.verification || 'APPROVED');
-        const act = o.actualStart || o.actualEnd ? ` | aktual ${fmtWibTime(o.actualStart)}–${fmtWibTime(o.actualEnd)}` : '';
-        lines.push(`• ${o.employeeName} (${o.plannedStart}–${o.plannedEnd}) [${st}]${act}`);
+        const st = fmtOtStatusLabel(o);
+        const act = o.actualStart || o.actualEnd ? ` · aktual ${fmtWibTime(o.actualStart)}–${fmtWibTime(o.actualEnd)}` : '';
+        lines.push(`  • <b>${escHtml(o.employeeName)}</b> (${escHtml(o.plannedStart)}–${escHtml(o.plannedEnd)}) — <i>${escHtml(st)}</i>${escHtml(act)}`);
       }
     }
   }
 
   if (includeSat && dow === 6 && kind === 'evening') {
     lines.push('');
-    lines.push('💰 PENGINGAT SABTU: Jangan lupa verifikasi absensi Sabtu & proses Payroll Mingguan di ERP.');
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    lines.push('💰 <b>Pengingat Sabtu:</b> Jangan lupa cek ulang absensi minggu ini dan proses gajian mingguan di ERP ya.');
   }
 
   return lines.join('\n');
 }
 
+const MAIN_SETTINGS_TTL_MS = 5 * 60_000;
+let mainSettingsCache = null;
+let mainSettingsFetchedAt = 0;
+
+async function getCachedMainSettings(fsDb) {
+  const now = Date.now();
+  if (mainSettingsCache && now - mainSettingsFetchedAt < MAIN_SETTINGS_TTL_MS) return mainSettingsCache;
+  const snap = await fsDb.collection('hr_settings').doc('main').get().catch(() => null);
+  mainSettingsCache = snap?.exists ? snap.data() || {} : {};
+  mainSettingsFetchedAt = now;
+  return mainSettingsCache;
+}
+
+const SCH_HOL_TTL_MS = 10 * 60_000;
+let schHolCache = null;
+let schHolFetchedAt = 0;
+
+async function getCachedScheduleAndHolidays(fsDb) {
+  const now = Date.now();
+  if (schHolCache && now - schHolFetchedAt < SCH_HOL_TTL_MS) return schHolCache;
+  const [schSnap, holSnap] = await Promise.all([
+    fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get().catch(() => null),
+    fsDb.collection('hr_settings').doc('holidays').get().catch(() => null),
+  ]);
+  const schedule = schSnap && !schSnap.empty ? schSnap.docs[0].data() : { startTime: '09:00', endTime: '21:00', workDays: [1, 2, 3, 4, 5, 6] };
+  const holidays = holSnap?.exists ? (holSnap.data().items || []) : [];
+  schHolCache = { schedule, holidays };
+  schHolFetchedAt = now;
+  return schHolCache;
+}
+
 function startTelegramScheduler(fsDb) {
   const sentMemory = new Set();
+
   const check = async () => {
     try {
       if (!String(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return;
-      const settingsSnap = await fsDb.collection('hr_settings').doc('main').get();
-      if (!settingsSnap.exists) return;
-      const settings = settingsSnap.data() || {};
+      const settings = await getCachedMainSettings(fsDb);
       const tg = settings.telegram;
       if (!tg || !tg.enabled) return;
 
       const { date, hhmm, dow } = getWibNow();
       if (!tg.includeHolidays) {
-        const [schSnap, holSnap] = await Promise.all([
-          fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get(),
-          fsDb.collection('hr_settings').doc('holidays').get(),
-        ]);
-        const workDays = schSnap.empty ? [1, 2, 3, 4, 5, 6] : (schSnap.docs[0].data().workDays || [1, 2, 3, 4, 5, 6]);
-        const holidays = holSnap.exists ? (holSnap.data().items || []) : [];
+        const { schedule, holidays } = await getCachedScheduleAndHolidays(fsDb);
+        const workDays = schedule.workDays || [1, 2, 3, 4, 5, 6];
         if (!workDays.includes(dow) || holidays.some((h) => h.date === date)) return;
       }
 
@@ -720,7 +838,7 @@ function startTelegramScheduler(fsDb) {
         if (sentMemory.has(key) || stateData[key]) continue;
         sentMemory.add(key);
         const text = await buildDailyTelegramReport(fsDb, kind, settings);
-        await sendTelegramMessage(text, tg.chatId);
+        await sendTelegramMessage(text, tg.chatId, { parse_mode: 'HTML' });
         await stateRef.set({ [key]: new Date().toISOString() }, { merge: true }).catch(() => undefined);
         console.log(`[Telegram] Laporan ${kind} (${date} ${hhmm} WIB) terkirim.`);
       }
@@ -742,9 +860,9 @@ const TELEGRAM_MENU_KEYBOARD = {
 
 const EMPLOYEE_MENU_KEYBOARD = {
   keyboard: [
+    [{ text: '/cekabsen' }, { text: '/menu' }],
     [{ text: '/ajukanlembur' }, { text: '/ajukanizin' }],
     [{ text: '/riwayatlembur' }, { text: '/riwayatizin' }],
-    [{ text: '/menu' }],
   ],
   resize_keyboard: true,
 };
@@ -803,28 +921,50 @@ function startTelegramBotListener(fsDb) {
     }
 
     const emp = matches[0];
+    const cleanChatId = String(chatId).trim();
+    // 1 Chat ID = 1 karyawan: lepas tautan dari karyawan lama yang memakai chatId ini
+    const prevOwners = empSnap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((e) => e.id !== emp.id && String(e.telegramChatId || '').trim() === cleanChatId);
+    for (const prev of prevOwners) {
+      await fsDb.collection('employees').doc(prev.id).set(
+        { telegramChatId: null, telegramLinkedAt: null, updatedAt: FieldValue.serverTimestamp() },
+        { merge: true },
+      );
+    }
+
     await fsDb.collection('employees').doc(emp.id).set(
-      { telegramChatId: String(chatId), updatedAt: FieldValue.serverTimestamp() },
+      {
+        telegramChatId: cleanChatId,
+        telegramLinkedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
       { merge: true },
     );
+    empCache = null;
     await fsDb.collection('hr_audit_logs').add({
       at: FieldValue.serverTimestamp(),
-      actorId: `telegram:${chatId}`,
+      actorId: `telegram:${cleanChatId}`,
       actorName: emp.fullName || emp.code,
       actorRole: 'EMPLOYEE',
       action: 'TELEGRAM_SELF_LINK',
       entity: 'employees',
       entityId: emp.id,
-      summary: `Karyawan ${emp.fullName} (${emp.code}) menautkan Telegram Chat ID secara mandiri via bot`,
+      summary: prevOwners.length
+        ? `Karyawan ${emp.fullName} (${emp.code}) menautkan Telegram Chat ID secara mandiri (menggantikan ${prevOwners.map((p) => p.fullName || p.code).join(', ')})`
+        : `Karyawan ${emp.fullName} (${emp.code}) menautkan Telegram Chat ID secara mandiri via bot`,
       meta: null,
     }).catch(() => undefined);
 
+    const movedNote = prevOwners.length
+      ? `\nℹ️ Tautan lama (${prevOwners.map((p) => p.fullName || p.code).join(', ')}) otomatis dilepas (1 Chat ID = 1 karyawan).`
+      : '';
     await sendTelegramMessage(
-      `✅ Terdaftar! Halo ${emp.fullName} (${emp.code}).\nMulai sekarang notifikasi tap masuk, pulang, & lembur Anda akan dikirim ke Telegram ini.\n\nKetik /menu untuk membuka menu pengajuan & riwayat.`,
-      String(chatId),
+      `✅ Terdaftar! Halo ${emp.fullName} (${emp.code}).\nMulai sekarang notifikasi tap masuk, pulang, & lembur Anda akan dikirim ke Telegram ini.${movedNote}\n\nKetik /menu untuk membuka menu pengajuan & riwayat.`,
+      cleanChatId,
       { reply_markup: EMPLOYEE_MENU_KEYBOARD },
     );
-    console.log(`[TelegramBot] Auto-daftar: ${emp.fullName} (${emp.code}) → chatId=${chatId}`);
+    console.log(`[TelegramBot] Auto-daftar: ${emp.fullName} (${emp.code}) → chatId=${cleanChatId}`);
   };
 
   const otDrafts = new Map();
@@ -832,13 +972,100 @@ function startTelegramBotListener(fsDb) {
 
   const sendEmployeeMenu = async (chatId, emp) => {
     const text = [
-      `👋 Halo ${emp.fullName} (${emp.code}) — Menu Karyawan:`,
-      '• /ajukanlembur — Ajukan lembur (pilih jam & keterangan)',
+      `👋 Halo <b>${escHtml(emp.fullName)}</b> (${escHtml(emp.code)}) — Menu Karyawan:`,
+      '',
+      '• /cekabsen — Cek status absen masuk &amp; pulang hari ini',
+      '• /ajukanlembur — Ajukan lembur (pilih jam &amp; keterangan)',
       '• /ajukanizin — Ajukan Izin, Sakit, atau Cuti',
       '• /riwayatlembur — Lihat riwayat pengajuan lembur Anda',
-      '• /riwayatizin — Lihat riwayat izin, sakit, & cuti Anda',
+      '• /riwayatizin — Lihat riwayat izin, sakit, &amp; cuti Anda',
     ].join('\n');
-    await sendTelegramMessage(text, String(chatId), { reply_markup: EMPLOYEE_MENU_KEYBOARD });
+    await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML', reply_markup: EMPLOYEE_MENU_KEYBOARD });
+  };
+
+  const sendEmployeeAttendanceStatus = async (chatId, emp) => {
+    const { date, hhmm } = getWibNow();
+    const [settings, recSnap, logSnap, leaveSnap] = await Promise.all([
+      getCachedMainSettings(fsDb),
+      fsDb.collection('attendance_records').where('employeeId', '==', emp.id).get().catch(() => null),
+      fsDb.collection('attendance_logs').where('timestamp', '>=', `${date}T00:00:00+07:00`).get().catch(() => null),
+      fsDb.collection('leave_requests').where('employeeId', '==', emp.id).get().catch(() => null),
+    ]);
+
+    const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
+    const rec = recSnap ? recSnap.docs.map((d) => d.data()).find((r) => r.date === date) || null : null;
+    const lv = leaveSnap
+      ? leaveSnap.docs
+          .map((d) => d.data())
+          .find((l) => l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date) || null
+      : null;
+
+    const todayTaps = logSnap
+      ? logSnap.docs
+          .map((d) => d.data())
+          .filter((l) => {
+            if (l.employeeId !== emp.id) return false;
+            const ms = Date.parse(l.timestamp);
+            if (Number.isNaN(ms)) return false;
+            const w = new Date(ms + 7 * 3600_000);
+            return w.toISOString().slice(0, 10) === date && w.getUTCHours() >= cutoffHour;
+          })
+          .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)))
+      : [];
+
+    let clockIn = rec?.clockIn || null;
+    let clockOut = rec?.clockOut || null;
+    if (!clockIn && todayTaps.length > 0) {
+      const explicitIn = todayTaps.find((t) => t.type === 'CLOCK_IN');
+      clockIn = (explicitIn || todayTaps[0]).timestamp;
+    }
+    if (!clockOut && todayTaps.length > 0) {
+      const explicitOut = [...todayTaps].reverse().find((t) => t.type === 'CLOCK_OUT');
+      if (explicitOut) {
+        clockOut = explicitOut.timestamp;
+      } else if (todayTaps.length >= 2 && clockIn) {
+        const lastTap = todayTaps[todayTaps.length - 1];
+        if (Date.parse(lastTap.timestamp) - Date.parse(clockIn) >= 5 * 60_000) {
+          clockOut = lastTap.timestamp;
+        }
+      }
+    }
+
+    const lines = [
+      '📋 <b>Status Absensi Hari Ini</b>',
+      '',
+      `👤 <b>${escHtml(emp.fullName)}</b> (${escHtml(emp.code)})`,
+      `📅 ${escHtml(fmtIndoDate(date))} · Pukul <b>${escHtml(hhmm)} WIB</b>`,
+      '',
+    ];
+
+    if (lv) {
+      lines.push(`📝 Status: <b>${escHtml(lv.type)} (Disetujui)</b>`);
+    } else {
+      lines.push(
+        clockIn
+          ? `🟢 Absen Masuk: <b>Sudah (${escHtml(fmtWibTime(clockIn))} WIB)</b>`
+          : '⏳ Absen Masuk: <b>Belum tercatat</b>',
+      );
+      lines.push(
+        clockOut
+          ? `🔵 Absen Pulang: <b>Sudah (${escHtml(fmtWibTime(clockOut))} WIB)</b>`
+          : '⏳ Absen Pulang: <b>Belum tercatat</b>',
+      );
+      lines.push('');
+      if (clockIn && clockOut) {
+        lines.push('✅ Absensi Anda hari ini sudah lengkap. Terima kasih!');
+      } else if (clockIn) {
+        lines.push('ℹ️ Anda sudah absen masuk. Jangan lupa absen pulang saat selesai kerja ya.');
+      } else {
+        lines.push('ℹ️ Anda belum melakukan absen masuk hari ini.');
+      }
+    }
+
+    await sendTelegramMessage(lines.join('\n'), String(chatId), {
+      parse_mode: 'HTML',
+      reply_markup: EMPLOYEE_MENU_KEYBOARD,
+    });
   };
 
   const sendEmployeeOvertimeHistory = async (chatId, emp) => {
@@ -969,8 +1196,11 @@ function startTelegramBotListener(fsDb) {
   };
 
   const findEmpByChatId = async (chatId) => {
-    const snap = await fsDb.collection('employees').where('telegramChatId', '==', String(chatId)).get();
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() })).find((e) => e.active !== false) || null;
+    const cleanChatId = String(chatId || '').trim();
+    if (!cleanChatId) return null;
+    const snap = await fsDb.collection('employees').where('telegramChatId', '==', cleanChatId).get();
+    const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    return resolveLatestTelegramOwners(rows).empByChatId.get(cleanChatId) || null;
   };
 
   const addDaysStr = (dateStr, n) => {
@@ -1372,13 +1602,14 @@ function startTelegramBotListener(fsDb) {
       return;
     }
 
-    if ((cmd === '/riwayatlembur' || cmd === '/riwayatizin') && chatType === 'private') {
+    if ((cmd === '/cekabsen' || cmd === '/absensaya' || cmd === '/riwayatlembur' || cmd === '/riwayatizin') && chatType === 'private') {
       const emp = await findEmpByChatId(chatId);
       if (!emp) {
         await sendTelegramMessage('Akun Telegram Anda belum tertaut. Ketik nama depan Anda untuk mendaftar.', String(chatId));
         return;
       }
-      if (cmd === '/riwayatlembur') await sendEmployeeOvertimeHistory(chatId, emp);
+      if (cmd === '/cekabsen' || cmd === '/absensaya') await sendEmployeeAttendanceStatus(chatId, emp);
+      else if (cmd === '/riwayatlembur') await sendEmployeeOvertimeHistory(chatId, emp);
       else await sendEmployeeLeaveHistory(chatId, emp);
       return;
     }
@@ -1440,8 +1671,7 @@ function startTelegramBotListener(fsDb) {
       return;
     }
 
-    const settingsSnap = await fsDb.collection('hr_settings').doc('main').get().catch(() => null);
-    const settings = settingsSnap?.exists ? settingsSnap.data() || {} : {};
+    const settings = await getCachedMainSettings(fsDb);
     if (!isAllowedChat(chatId, settings)) {
       if (chatType === 'private') {
         const emp = await findEmpByChatId(chatId);
@@ -1475,13 +1705,13 @@ function startTelegramBotListener(fsDb) {
 
     if (cmd === '/laporan' || cmd === '/rekap') {
       const text = await buildDailyTelegramReport(fsDb, 'evening', settings);
-      await sendTelegramMessage(text, String(chatId));
+      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
       return;
     }
 
     if (cmd === '/pagi') {
       const text = await buildDailyTelegramReport(fsDb, 'morning', settings);
-      await sendTelegramMessage(text, String(chatId));
+      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
       return;
     }
 
@@ -1491,7 +1721,7 @@ function startTelegramBotListener(fsDb) {
         ...settings,
         telegram: { ...tg, includeAttendance: true, includeOvertime: false, includeSaturdayReminder: false },
       });
-      await sendTelegramMessage(text, String(chatId));
+      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
       return;
     }
 
@@ -1501,7 +1731,7 @@ function startTelegramBotListener(fsDb) {
         ...settings,
         telegram: { ...tg, includeAttendance: false, includeOvertime: true, includeSaturdayReminder: false },
       });
-      await sendTelegramMessage(text, String(chatId));
+      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
       return;
     }
 
@@ -1553,8 +1783,7 @@ function startTelegramBotListener(fsDb) {
 
 async function getTelegramConfig(fsDb) {
   if (!String(process.env.TELEGRAM_BOT_TOKEN || '').trim()) return null;
-  const snap = await fsDb.collection('hr_settings').doc('main').get().catch(() => null);
-  const settings = snap?.exists ? snap.data() || {} : {};
+  const settings = await getCachedMainSettings(fsDb);
   const tg = settings.telegram || {};
   if (!tg.enabled) return null;
   return { settings, tg };
@@ -1566,8 +1795,7 @@ async function notifyNewTaps(fsDb, insertedLogs, empInfoById) {
     if (!cfg || cfg.tg.notifyTap === false || !insertedLogs.length) return;
     if (insertedLogs.length > 15) return; // Hindari spam ke karyawan saat backfill/sinkronisasi massal
 
-    const schSnap = await fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get().catch(() => null);
-    const sch = schSnap && !schSnap.empty ? schSnap.docs[0].data() : { startTime: '09:00', endTime: '21:00' };
+    const { schedule: sch } = await getCachedScheduleAndHolidays(fsDb);
     const [eh, em] = String(sch.endTime || '21:00').split(':').map(Number);
     const checkOutStartMin = Math.max(0, (eh || 21) * 60 + (em || 0) - 15);
     const todayDate = getWibNow().date;
@@ -1594,20 +1822,40 @@ async function notifyNewTaps(fsDb, insertedLogs, empInfoById) {
         return l.timestamp >= o.overtimeSchedule.checkInStart && l.timestamp <= o.overtimeSchedule.checkOutEnd;
       });
 
-      let label;
+      const dateLabel = fmtIndoDate(tapDate);
+      let msg = '';
       if (matchedOt) {
-        label = `🌙 Tap Lembur (${matchedOt.requestNo})`;
+        msg = [
+          '🌙 <b>Absen Lembur Tercatat</b>',
+          '',
+          `Halo <b>${escHtml(name)}</b>, absen lembur Anda sudah tercatat.`,
+          `📅 ${escHtml(dateLabel)}`,
+          `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
+          `📄 No. Lembur: <b>${escHtml(matchedOt.requestNo)}</b>`,
+        ].join('\n');
       } else if (l.type === 'OT_START' || l.type === 'OT_END') {
-        label = l.type === 'OT_START' ? '🌙 Tap Mulai Lembur' : '🌙 Tap Selesai Lembur';
-      } else if (l.type === 'CLOCK_IN') {
-        label = '🟢 Tap Masuk Tercatat';
-      } else if (l.type === 'CLOCK_OUT') {
-        label = '🔵 Tap Pulang Tercatat';
+        const isStart = l.type === 'OT_START';
+        msg = [
+          `🌙 <b>${isStart ? 'Absen Mulai Lembur Tercatat' : 'Absen Selesai Lembur Tercatat'}</b>`,
+          '',
+          `Halo <b>${escHtml(name)}</b>, ${isStart ? 'absen mulai lembur' : 'absen selesai lembur'} Anda sudah tercatat.`,
+          `📅 ${escHtml(dateLabel)}`,
+          `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
+        ].join('\n');
       } else {
-        label = tapMin >= checkOutStartMin ? '🔵 Tap Pulang Tercatat' : '🟢 Tap Masuk Tercatat';
+        const isOut = l.type === 'CLOCK_OUT' || (l.type !== 'CLOCK_IN' && tapMin >= checkOutStartMin);
+        msg = [
+          isOut ? '🔵 <b>Absen Pulang Tercatat</b>' : '🟢 <b>Absen Masuk Tercatat</b>',
+          '',
+          `Halo <b>${escHtml(name)}</b>, ${isOut ? 'absen pulang' : 'absen masuk'} Anda sudah tercatat.`,
+          `📅 ${escHtml(dateLabel)}`,
+          `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
+          '',
+          isOut ? 'Terima kasih atas kerja kerasnya hari ini. Hati-hati di jalan! 🙏' : 'Selamat bekerja dan semangat hari ini! 💪',
+        ].join('\n');
       }
 
-      await sendTelegramMessage(`${label}\n👤 ${name}\n🕒 ${tapDate} ${tapHhmm} WIB`, empChatId).catch((e) =>
+      await sendTelegramMessage(msg, empChatId, { parse_mode: 'HTML' }).catch((e) =>
         console.error(`[Telegram] Gagal kirim notifikasi tap ke ${name}:`, formatErr(e)),
       );
     }
@@ -1621,14 +1869,18 @@ function startRealtimeTelegramNotifiers(fsDb) {
   const idrFmt = (n) => `Rp ${Math.round(Number(n) || 0).toLocaleString('id-ID')}`;
   const getEmpChatId = async (empId) => {
     if (!empId) return '';
-    const d = await fsDb.collection('employees').doc(empId).get().catch(() => null);
-    return d?.exists ? String(d.data()?.telegramChatId || '').trim() : '';
+    const { empInfoById } = await getCachedEmployeeMaps(fsDb);
+    return empInfoById.get(empId)?.telegramChatId || '';
   };
 
-  // 1. Watcher Pengajuan & Keputusan Lembur
+  const daysAgoIso = (n) => new Date(Date.now() - n * 86_400_000 + 7 * 3600_000).toISOString().slice(0, 10);
+  const cut14 = daysAgoIso(14);
+  const cut45 = daysAgoIso(45);
+
+  // 1. Watcher Pengajuan & Keputusan Lembur (hanya 14 hari terakhir ke depan agar hemat kuota)
   let otReady = false;
   const otPrev = new Map();
-  fsDb.collection('overtime_requests').onSnapshot(
+  fsDb.collection('overtime_requests').where('date', '>=', cut14).onSnapshot(
     async (snap) => {
       if (!otReady) {
         for (const d of snap.docs) otPrev.set(d.id, d.data());
@@ -1704,10 +1956,10 @@ function startRealtimeTelegramNotifiers(fsDb) {
     (err) => console.error('[Telegram] Watcher lembur error:', formatErr(err)),
   );
 
-  // 2. Watcher Pengajuan & Keputusan Izin / Sakit / Cuti
+  // 2. Watcher Pengajuan & Keputusan Izin / Sakit / Cuti (hanya 14 hari terakhir ke depan)
   let lvReady = false;
   const lvPrev = new Map();
-  fsDb.collection('leave_requests').onSnapshot(
+  fsDb.collection('leave_requests').where('endDate', '>=', cut14).onSnapshot(
     async (snap) => {
       if (!lvReady) {
         for (const d of snap.docs) lvPrev.set(d.id, d.data());
@@ -1767,10 +2019,10 @@ function startRealtimeTelegramNotifiers(fsDb) {
     (err) => console.error('[Telegram] Watcher izin error:', formatErr(err)),
   );
 
-  // 3. Watcher Status Gajian / Payroll
+  // 3. Watcher Status Gajian / Payroll (hanya 45 hari terakhir ke depan)
   let prReady = false;
   const prPrev = new Map();
-  fsDb.collection('payroll_runs').onSnapshot(
+  fsDb.collection('payroll_runs').where('periodEnd', '>=', cut45).onSnapshot(
     async (snap) => {
       if (!prReady) {
         for (const d of snap.docs) prPrev.set(d.id, d.data());
@@ -1826,46 +2078,109 @@ function parseAdmsAttLog(rawText) {
   return out;
 }
 
-async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
+const SYNC_CACHE_PATH = path.join(dir, '.sync-cache.json');
+const knownTapKeys = new Set();
+let knownTapLoadedMinIso = null;
+let syncCacheInitialized = false;
+let empCache = null;
+let empCacheAt = 0;
+const EMP_CACHE_TTL_MS = 3 * 60_000;
+
+function loadSyncCacheFromDisk() {
+  if (syncCacheInitialized) return;
+  syncCacheInitialized = true;
+  try {
+    if (!fs.existsSync(SYNC_CACHE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(SYNC_CACHE_PATH, 'utf8'));
+    if (raw && typeof raw.minLoadedIso === 'string') knownTapLoadedMinIso = raw.minLoadedIso;
+    if (Array.isArray(raw?.keys)) {
+      for (const k of raw.keys) {
+        if (typeof k === 'string' && k) knownTapKeys.add(k);
+      }
+    }
+  } catch {
+    // Abaikan cache rusak
+  }
+}
+
+function saveSyncCacheToDisk() {
+  try {
+    const keys = knownTapKeys.size > 30_000 ? [...knownTapKeys].slice(-30_000) : [...knownTapKeys];
+    fs.writeFileSync(SYNC_CACHE_PATH, JSON.stringify({ minLoadedIso: knownTapLoadedMinIso, keys }));
+  } catch {
+    // Abaikan kegagalan tulis disk
+  }
+}
+
+async function getCachedEmployeeMaps(fsDb) {
+  const nowMs = Date.now();
+  if (empCache && nowMs - empCacheAt < EMP_CACHE_TTL_MS) return empCache;
   const empSnap = await fsDb.collection('employees').get();
+  const empRows = empSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const { chatIdByEmpId } = resolveLatestTelegramOwners(empRows);
   const fpMap = new Map();
   const empInfoById = new Map();
-  for (const d of empSnap.docs) {
-    const e = d.data();
-    empInfoById.set(d.id, { name: e.fullName || e.code || d.id, telegramChatId: e.telegramChatId || '' });
+  for (const e of empRows) {
+    empInfoById.set(e.id, { name: e.fullName || e.code || e.id, telegramChatId: chatIdByEmpId.get(e.id) || '' });
     if (e.fingerprintId && (e.active || !fpMap.has(normPin(e.fingerprintId)))) {
-      fpMap.set(normPin(e.fingerprintId), d.id);
+      fpMap.set(normPin(e.fingerprintId), e.id);
     }
   }
+  empCache = { fpMap, empInfoById };
+  empCacheAt = nowMs;
+  return empCache;
+}
 
+async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
+  loadSyncCacheFromDisk();
   const timestamps = logs.map((l) => Date.parse(l.timestamp)).filter((n) => !Number.isNaN(n));
-  const existingTapKeys = new Set();
+  let cacheDirty = false;
   if (timestamps.length > 0) {
     const minMs = Math.min(...timestamps) - 86_400_000;
     const minIso = new Date(minMs).toISOString().slice(0, 10);
-    const existSnap = await fsDb.collection('attendance_logs').where('timestamp', '>=', minIso).get().catch(() => null);
-    if (existSnap) {
-      for (const d of existSnap.docs) {
-        const row = d.data();
-        const sec = Math.floor(Date.parse(row.timestamp) / 1000);
-        if (!Number.isNaN(sec)) existingTapKeys.add(`${normPin(row.fingerprintId)}|${sec}`);
+    // Hanya query attendance_logs ke Firestore jika belum pernah dimuat (atau ada rentang tanggal lebih lama)
+    if (knownTapLoadedMinIso === null || minIso < knownTapLoadedMinIso) {
+      const existSnap = await fsDb.collection('attendance_logs').where('timestamp', '>=', minIso).get().catch(() => null);
+      if (existSnap) {
+        for (const d of existSnap.docs) {
+          const row = d.data();
+          const sec = Math.floor(Date.parse(row.timestamp) / 1000);
+          if (!Number.isNaN(sec)) knownTapKeys.add(`${normPin(row.fingerprintId)}|${sec}`);
+        }
+        knownTapLoadedMinIso = minIso;
+        cacheDirty = true;
       }
     }
   }
 
-  let inserted = 0;
+  // Saring duplikat di memori dulu sebelum baca employees atau tulis ke Firestore
   let duplicates = 0;
-  let unmapped = 0;
-  const insertedLogs = [];
+  const pendingLogs = [];
   for (const l of logs) {
     const fp = normPin(l.pin);
     if (!fp) continue;
     const sec = Math.floor(Date.parse(l.timestamp) / 1000);
     const tapKey = !Number.isNaN(sec) ? `${fp}|${sec}` : '';
-    if (tapKey && existingTapKeys.has(tapKey)) {
+    if (tapKey && knownTapKeys.has(tapKey)) {
       duplicates++;
       continue;
     }
+    pendingLogs.push({ ...l, fp, tapKey });
+  }
+
+  if (pendingLogs.length === 0) {
+    if (cacheDirty) saveSyncCacheToDisk();
+    return { inserted: 0, duplicates, unmapped: 0 };
+  }
+
+  const { fpMap, empInfoById } = await getCachedEmployeeMaps(fsDb);
+
+  let inserted = 0;
+  let unmapped = 0;
+  const insertedLogs = [];
+  for (const l of pendingLogs) {
+    const fp = l.fp;
+    const tapKey = l.tapKey;
     const type = mapStatusToType(l.status);
     const empId = fpMap.get(fp) ?? null;
     const id = buildEventId(deviceId, fp, l.timestamp, type, l.id);
@@ -1883,18 +2198,26 @@ async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
         createdBy: 'x100c-vps-bridge',
         receivedAt: FieldValue.serverTimestamp(),
       });
-      if (tapKey) existingTapKeys.add(tapKey);
+      if (tapKey) {
+        knownTapKeys.add(tapKey);
+        cacheDirty = true;
+      }
       inserted++;
       insertedLogs.push({ id, fingerprintId: fp, employeeId: empId, type, timestamp: l.timestamp });
       if (!empId) unmapped++;
     } catch (err) {
       if (err && (err.code === 6 || String(err.message).includes('ALREADY_EXISTS'))) {
+        if (tapKey) {
+          knownTapKeys.add(tapKey);
+          cacheDirty = true;
+        }
         duplicates++;
       } else {
         throw err;
       }
     }
   }
+  if (cacheDirty) saveSyncCacheToDisk();
 
   if (inserted > 0) {
     console.log(`[${tag}] +${inserted} log baru disimpan ke Firestore (${duplicates} duplikat, ${unmapped} belum terpetakan).`);
