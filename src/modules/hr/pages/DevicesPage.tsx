@@ -69,7 +69,12 @@ function DeviceList() {
   const [edit, setEdit] = useState<FingerprintDevice | null>(null);
   const [sync, setSync] = useState<FingerprintDevice | null>(null);
   const [result, setResult] = useState<IngestStats | null>(null);
-  const [autoSync, setAutoSync] = useState(false);
+  const [autoSync, setAutoSync] = useState(() => {
+    try { return localStorage.getItem('hr_device_autosync') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('hr_device_autosync', autoSync ? '1' : '0'); } catch { /* ignore */ }
+  }, [autoSync]);
   const [autoErr, setAutoErr] = useState<string | null>(null);
   const syncingRef = useRef(false);
   const dataRef = useRef(data);

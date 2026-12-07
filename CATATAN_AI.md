@@ -16,6 +16,79 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-07 11:47 (UTC+7), Antigravity
+- Permintaan: `scp` ke `103.190.0.122` port `22` timeout.
+- Dikerjakan: mengarahkan jalur update via `git push` dari PowerShell lalu `git pull` & `cp` di terminal VPS (atau `scp -P <PORT_SSH>` / IP Tailscale VPS bila SSH memakai port khusus).
+
+### 2026-12-07 11:45 (UTC+7), Antigravity
+- Permintaan: perintah untuk upload `/opt/x100c-bridge/server.mjs` ke VPS (`103.190.0.122`).
+- Dikerjakan: memberikan perintah `scp` di PowerShell dan `BRIDGE_HOST=0.0.0.0 pm2 restart x100c-bridge --update-env` + tes `curl` di VPS.
+
+### 2026-12-07 11:44 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah perlu mengubah `.env` lalu push ke Git/VPS (`apa perlu kita ubah dulu .env kemudian kita push ulang ke vps nya`).
+- Dikerjakan: menegaskan `.env` tidak di-push ke Git; cukup update `server.mjs` di VPS (bila belum) lalu jalankan `BRIDGE_HOST=0.0.0.0 pm2 restart x100c-bridge --update-env`.
+
+### 2026-12-07 11:43 (UTC+7), Antigravity
+- Permintaan: `curl -i http://103.190.0.122:8787/health` masih gagal saat `uptime 0s`.
+- Dikerjakan: memberikan perintah cek bind port (`ss -tulpn | grep 8787`) serta cara memastikan `BRIDGE_HOST=0.0.0.0` masuk ke env PM2 (`BRIDGE_HOST=0.0.0.0 pm2 restart x100c-bridge --update-env`).
+
+### 2026-12-07 11:42 (UTC+7), Antigravity
+- Permintaan: `curl -i http://103.190.0.122:8787/health` gagal connect (`Couldn't connect to server`).
+- Dikerjakan: mengidentifikasi bahwa `BRIDGE_HOST` masih terikat ke `127.0.0.1` di `.env` VPS dan memberikan perintah `sed` untuk mengubahnya ke `0.0.0.0` + `pm2 restart x100c-bridge --update-env`.
+
+### 2026-12-07 11:37 (UTC+7), Antigravity
+- Permintaan: user mendapatkan IP Publik VPS (`103.190.0.122`).
+- Dikerjakan: mengarahkan pengisian `Server Address = 103.190.0.122` di mesin X100-C dan verifikasi `BRIDGE_HOST=0.0.0.0` + `curl -i http://103.190.0.122:8787/health` di VPS.
+
+### 2026-12-07 11:35 (UTC+7), Antigravity
+- Permintaan: cek foto settingan mesin Solution X100-C terbaru (`cek dulu setingan mesinnya`).
+- Dikerjakan: mengonfirmasi `Server Mode=ADMS`, `Enable Domain Name=OFF`, `Server Port=8787`, dan `Enable Proxy Server=OFF` sudah benar; tinggal mengisi `Server Address` dengan IP Publik VPS (`curl -4 ifconfig.me`).
+
+### 2026-12-07 11:30 (UTC+7), Antigravity
+- Permintaan: user mengirim foto layar `Cloud Server Setting` pada mesin Solution X100-C (`Enable Domain Name: ON`, `Server Address: 0.0.0.0`, `Enable Proxy Server: ON`).
+- Dikerjakan: memandu pengaturan yang tepat untuk ADMS HTTP ke VPS (`BRIDGE_HOST=0.0.0.0` + buka port `8787` di VPS; di mesin set `Enable Domain Name: OFF`, `Server Address: <IP Publik VPS>`, `Server Port: 8787`, `Enable Proxy Server: OFF`).
+
+### 2026-12-07 11:25 (UTC+7), Antigravity
+- Permintaan: user mengonfirmasi mesin X100-C memiliki menu `Cloud Server Setting` (`ada clour server setting nya`).
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan endpoint ADMS Push SDK (`/iclock/cdata` GET handshake & POST `table=ATTLOG`, `/iclock/getrequest`, `/iclock/devicecmd`) sebelum pengecekan Bearer `BRIDGE_TOKEN`, serta mengekstrak `parseAdmsAttLog()` dan `ingestLogsToFirestore()` agar ADMS push langsung menulis ke Firestore `attendance_logs`, memperbarui `fingerprint_devices`, mencatat audit log, dan memicu notifikasi Telegram karyawan dalam ~1 detik.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 11:23 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah mesin Solution X100-C mendukung mekanisme real-time push tersebut (`apakahx100c mendukung hal tersebut`).
+- Dikerjakan: menjelaskan bahwa X100-C mendukung real-time event via TCP 4370 (`getRealTimeLogs` di `zklib-js`), sedangkan menu ADMS (`Cloud Server Setting`) hanya tersedia di varian firmware tertentu; menyarankan `getRealTimeLogs` + cadangan `AUTO_SYNC_SECONDS` atau interval 5–10 detik.
+
+### 2026-12-07 11:22 (UTC+7), Antigravity
+- Permintaan: rencana agar saat ada tap, mesin langsung push ke Firestore (`jadi rencana nya kalau ada yang tap, kemudian mesin push ke firestorenya`).
+- Dikerjakan: membandingkan 2 opsi implementasi (1) real-time event push `getRealTimeLogs` di `bridge/x100c/server.mjs` lewat Tailscale yang sudah aktif tanpa ubah setting mesin, vs (2) endpoint ADMS `/iclock/cdata` di VPS + konfigurasi Cloud Server Setting di X100-C; merekomendasikan opsi (1) + fallback `AUTO_SYNC_SECONDS` dan menunggu konfirmasi user.
+
+### 2026-12-07 11:20 (UTC+7), Antigravity
+- Permintaan: pertanyaan apakah sistem bisa langsung mendeteksi ketika ada tap baru untuk langsung disinkronkan (`bisa gak mendeteksi kalau ada yang tap baru di sinkron ?`).
+- Dikerjakan: menjelaskan opsi pada Solution X100-C — (1) menurunkan `AUTO_SYNC_SECONDS` di `.env` VPS menjadi `5`–`10` detik (hanya tulis Firestore bila ada tap baru), atau (2) menambahkan real-time event listener ZKTeco (`getRealTimeLogs`) di `bridge/x100c/server.mjs` untuk jeda ~1–2 detik dengan `AUTO_SYNC_SECONDS=30` sebagai cadangan.
+
+### 2026-12-07 11:18 (UTC+7), Antigravity
+- Permintaan: estimasi waktu (detik) dari karyawan tap fingerprint sampai data di tab Absensi ERP diperbarui.
+- Dikerjakan: merinci total jeda waktu (~2–32 detik: 0–30 detik interval `AUTO_SYNC_SECONDS=30` di VPS + ~1–2 detik listener `onSnapshot` & `processRange` di `AttendancePage.tsx`).
+
+### 2026-12-07 10:59 (UTC+7), Antigravity
+- Permintaan: tab Absensi otomatis update hanya ketika ada data log baru dari Auto-Sinkron (jika tidak ada data baru, tidak melakukan update).
+- Dikerjakan:
+  - `src/modules/hr/pages/AttendancePage.tsx`: mengganti interval 30 detik buta dengan hook `useAutoProcessOnNewLogs()` yang memantau perubahan `attendance_logs` via Firestore listener (`useCollection`) dan hanya memanggil `processRange()` ketika ada log baru/perubahan pada rentang tanggal tersebut.
+  - `src/modules/hr/pages/OvertimePage.tsx`: memantau `attendance_logs` 2 hari terakhir via `useCollection` dan hanya memanggil `syncOvertimeAttendance()` ketika ada perubahan log/pengajuan baru.
+- Verifikasi: `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 65 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
+### 2026-12-07 10:55 (UTC+7), Antigravity
+- Permintaan: tombol **Auto-Sinkron** di halaman Mesin Fingerprint langsung mati saat pindah tab/menu (`tombol auto-sinkron di mesin fingerprint kalau pindah tombol langsung tidak aktif kenapa ya ?`).
+- Dikerjakan: menyimpan status `autoSync` di `localStorage` (`hr_device_autosync`) pada `src/modules/hr/pages/DevicesPage.tsx` agar tetap aktif saat berpindah tab/menu.
+- Verifikasi: `npx tsc --noEmit` lulus (0 error).
+
+### 2026-12-07 10:30 (UTC+7), Antigravity
+- Permintaan: aktifkan pengambilan/pemrosesan data absen otomatis tiap 30 detik agar tidak perlu manual (`apakah bisa di aktifkan tiap 30 detik untuk ambil data absen ini sekarang masih manual ambil datanya`).
+- Dikerjakan:
+  - VPS `bridge/x100c/server.mjs` sudah menarik raw log mesin ke `attendance_logs` tiap 30 detik (`AUTO_SYNC_SECONDS=30`).
+  - `src/modules/hr/pages/AttendancePage.tsx` (`DailyTab`, `WeeklyTab`) & `src/modules/hr/pages/OvertimePage.tsx`: menambahkan auto-proses latar belakang tiap 30 detik (`processRange` & `syncOvertimeAttendance`) sehingga tap baru dari VPS langsung muncul di rekap Absensi & status Lembur tanpa perlu klik **Proses Ulang** / **Sinkronkan** secara manual.
+- Verifikasi: `npx tsc --noEmit` lulus (0 error); `node scripts/smoke.mjs` lulus (`ENGINE: 65 lulus, 0 gagal`, `HASIL: 53 lulus, 0 gagal`).
+
 ### 2026-12-07 03:42 (UTC+7), Antigravity
 - Permintaan: perintah Git untuk upload perubahan terbaru (`bantu perintahnya aja mau uploade ke git biar hemat token`).
 - Dikerjakan: memberikan perintah `git add .`, `git commit`, dan `git push origin main` untuk PowerShell serta `pm2 restart x100c-bridge` untuk VPS.

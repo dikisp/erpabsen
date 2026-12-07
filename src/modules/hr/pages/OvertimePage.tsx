@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Pencil, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react';
-import type { OvertimeAttendanceStatus, OvertimeRequest } from '../types';
+import type { AttendanceLog, OvertimeAttendanceStatus, OvertimeRequest } from '../types';
 import { getDayType } from '../engine/AttendanceEngine';
 import { OVERTIME_ATTENDANCE_META, calculateOvertime, overtimeLimitWarnings, payableMinutes, type OvertimeAttendanceEvaluation } from '../engine/OvertimeEngine';
 import { wageOn } from '../engine/PayrollEngine';
-import { formatDuration, toWib, todayWib } from '../engine/dateUtils';
+import { addDays, formatDuration, toWib, todayWib, wibToIso } from '../engine/dateUtils';
 import { correctOvertimeAttendance, createOvertime, decideOvertime, loadActualOvertime, plannedMinutesOf, syncOvertimeAttendance, verifyOvertime } from '../services/overtimeService';
 import { COL } from '../services/db';
 import { fmtDateId, fmtTime, idr } from '../utils/format';
+import { useCollection } from '../hooks/useCollection';
 import { useHr, useScoped } from '../hooks/HrProvider';
 import { EmployeeSelect, HistoryTimeline, OvertimeStateBadge } from '../components/shared';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Pagination, Select, Spinner, Table, Tabs, Td, Textarea, Th, useAction, usePagination, useToast } from '@/components/ui';
@@ -24,6 +25,24 @@ export default function OvertimePage() {
   const [correct, setCorrect] = useState<OvertimeRequest | null>(null);
   const [detail, setDetail] = useState<OvertimeRequest | null>(null);
   const { busy: syncBusy, run: runSync } = useAction();
+  const canVerify = can('overtime.verify');
+  const recentLogsQ = useCollection<AttendanceLog>(
+    COL.logs,
+    canVerify ? [{ field: 'timestamp', op: '>=', value: wibToIso(addDays(todayWib(), -2), '00:00') }] : null,
+  );
+  const logSig = recentLogsQ.loading ? '' : `${recentLogsQ.data.length}|${data.length}`;
+  const doneOtSigRef = useRef('');
+  const autoOtRef = useRef(false);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  useEffect(() => {
+    if (!canVerify || !logSig || !dataRef.current.length || logSig === doneOtSigRef.current || autoOtRef.current) return;
+    autoOtRef.current = true;
+    doneOtSigRef.current = logSig;
+    void syncOvertimeAttendance(user, dataRef.current)
+      .catch(() => { doneOtSigRef.current = ''; })
+      .finally(() => { autoOtRef.current = false; });
+  }, [canVerify, user, logSig]);
   const sorted = useMemo(() => [...data].sort((a, b) => b.date.localeCompare(a.date) || b.requestNo.localeCompare(a.requestNo)), [data]);
   const f: Record<Tab, (r: OvertimeRequest) => boolean> = {
     ALL: () => true,

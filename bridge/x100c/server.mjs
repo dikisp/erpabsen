@@ -36,23 +36,32 @@ function corsHeaders(res) {
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
 }
 
-function readJsonBody(req) {
+function readTextBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 1024 * 1024) reject(new Error('Body terlalu besar.'));
+      if (raw.length > 2 * 1024 * 1024) reject(new Error('Body terlalu besar.'));
     });
-    req.on('end', () => {
-      if (!raw.trim()) return resolve({});
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error('JSON tidak valid.'));
-      }
-    });
+    req.on('end', () => resolve(raw));
     req.on('error', reject);
   });
+}
+
+function readJsonBody(req) {
+  return readTextBody(req).then((raw) => {
+    if (!raw.trim()) return {};
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error('JSON tidak valid.');
+    }
+  });
+}
+
+function sendText(res, status, text) {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end(text);
 }
 
 function sendJson(res, status, body) {
@@ -306,6 +315,52 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/health') {
     return sendJson(res, 200, { ok: true, target: `${X100C_IP}:${X100C_PORT}` });
+  }
+
+  // ZKTeco / Solution X100-C ADMS Push SDK endpoints (mesin tidak mengirim Bearer header)
+  if (url.pathname === '/iclock/cdata') {
+    const sn = url.searchParams.get('SN') || 'X100C';
+    if (req.method === 'GET') {
+      const handshake = [
+        `GET OPTION FROM: ${sn}`,
+        'ATTLOGStamp=None',
+        'OPERLOGStamp=9999',
+        'ATTPHOTOStamp=None',
+        'ErrorDelay=30',
+        'Delay=5',
+        'TransTimes=00:00;14:05',
+        'TransInterval=1',
+        'TransFlag=TransData AttLog\tOpLog',
+        'Realtime=1',
+        'Encrypt=0',
+      ].join('\n');
+      return sendText(res, 200, `${handshake}\n`);
+    }
+    if (req.method === 'POST') {
+      try {
+        const table = (url.searchParams.get('table') || '').toUpperCase();
+        const rawBody = await readTextBody(req);
+        if (table === 'ATTLOG') {
+          const parsed = parseAdmsAttLog(rawBody);
+          const fsDb = initFirestoreClient();
+          if (fsDb && parsed.length > 0) {
+            const deviceId = (process.env.DEVICE_ID || 'DEV-X100C-01').trim();
+            const stats = await ingestLogsToFirestore(fsDb, deviceId, parsed, `ADMS ${sn}`);
+            console.log(`[ADMS] SN=${sn}: ${parsed.length} diterima, +${stats.inserted} baru, ${stats.duplicates} duplikat`);
+          }
+          return sendText(res, 200, `OK: ${parsed.length}\n`);
+        }
+        return sendText(res, 200, 'OK\n');
+      } catch (err) {
+        console.error('[ADMS] Error proses cdata:', formatErr(err));
+        return sendText(res, 200, 'OK\n');
+      }
+    }
+  }
+
+  if (url.pathname === '/iclock/getrequest' || url.pathname === '/iclock/devicecmd') {
+    if (req.method === 'POST') await readTextBody(req).catch(() => '');
+    return sendText(res, 200, 'OK\n');
   }
 
   if (BRIDGE_TOKEN) {
@@ -1754,6 +1809,116 @@ function startRealtimeTelegramNotifiers(fsDb) {
   console.log('[Telegram] Notifikasi real-time aktif (tap mesin, lembur, izin/cuti, gajian).');
 }
 
+function parseAdmsAttLog(rawText) {
+  const out = [];
+  for (const line of String(rawText || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split('\t');
+    if (parts.length < 2) continue;
+    const pin = String(parts[0] || '').trim();
+    const dt = String(parts[1] || '').trim(); // "YYYY-MM-DD HH:MM:SS"
+    if (!pin || !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(dt)) continue;
+    const timestamp = `${dt.slice(0, 10)}T${dt.slice(11, 19)}+07:00`;
+    const status = parts[2] != null && parts[2] !== '' ? String(parts[2]).trim() : null;
+    out.push({ pin, timestamp, status, id: null });
+  }
+  return out;
+}
+
+async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
+  const empSnap = await fsDb.collection('employees').get();
+  const fpMap = new Map();
+  const empInfoById = new Map();
+  for (const d of empSnap.docs) {
+    const e = d.data();
+    empInfoById.set(d.id, { name: e.fullName || e.code || d.id, telegramChatId: e.telegramChatId || '' });
+    if (e.fingerprintId && (e.active || !fpMap.has(normPin(e.fingerprintId)))) {
+      fpMap.set(normPin(e.fingerprintId), d.id);
+    }
+  }
+
+  let inserted = 0;
+  let duplicates = 0;
+  let unmapped = 0;
+  const insertedLogs = [];
+  for (const l of logs) {
+    const fp = normPin(l.pin);
+    if (!fp) continue;
+    const type = mapStatusToType(l.status);
+    const empId = fpMap.get(fp) ?? null;
+    const id = buildEventId(deviceId, fp, l.timestamp, type, l.id);
+    try {
+      await fsDb.collection('attendance_logs').doc(id).create({
+        id,
+        deviceId,
+        fingerprintId: fp,
+        employeeId: empId,
+        type,
+        timestamp: l.timestamp,
+        source: 'DEVICE',
+        rawStatus: l.status ?? null,
+        note: null,
+        createdBy: 'x100c-vps-bridge',
+        receivedAt: FieldValue.serverTimestamp(),
+      });
+      inserted++;
+      insertedLogs.push({ id, fingerprintId: fp, employeeId: empId, type, timestamp: l.timestamp });
+      if (!empId) unmapped++;
+    } catch (err) {
+      if (err && (err.code === 6 || String(err.message).includes('ALREADY_EXISTS'))) {
+        duplicates++;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (inserted > 0) {
+    console.log(`[${tag}] +${inserted} log baru disimpan ke Firestore (${duplicates} duplikat, ${unmapped} belum terpetakan).`);
+    void notifyNewTaps(fsDb, insertedLogs, empInfoById);
+    const devRef = fsDb.collection('fingerprint_devices').doc(deviceId);
+    const devSnap = await devRef.get().catch(() => null);
+    if (devSnap && !devSnap.exists) {
+      await devRef.set({
+        id: deviceId,
+        name: 'Solution X100-C (VPS)',
+        brand: 'Solution X100-C',
+        location: 'Kantor / Pabrik',
+        adapter: 'X100C',
+        endpoint: '',
+        serialNumber: null,
+        active: true,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncSummary: `${inserted} baru, ${duplicates} duplikat (${tag})`,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      }).catch(() => undefined);
+    } else {
+      await devRef.set(
+        {
+          lastSyncAt: new Date().toISOString(),
+          lastSyncSummary: `${inserted} baru, ${duplicates} duplikat (${tag})`,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ).catch(() => undefined);
+    }
+    await fsDb.collection('hr_audit_logs').add({
+      at: FieldValue.serverTimestamp(),
+      actorId: 'x100c-vps-bridge',
+      actorName: 'Bridge VPS X100-C',
+      actorRole: 'SYSTEM',
+      action: 'FINGERPRINT_INGEST',
+      entity: 'attendance_logs',
+      entityId: deviceId,
+      summary: `${tag}: ${logs.length} dibaca, ${inserted} baru, ${duplicates} duplikat, ${unmapped} belum terpetakan`,
+      meta: null,
+    }).catch(() => undefined);
+  }
+  return { inserted, duplicates, unmapped };
+}
+
 function startFirestoreAutoSync() {
   const intervalSec = Number(process.env.AUTO_SYNC_SECONDS ?? 30);
   const fsDb = initFirestoreClient();
@@ -1775,96 +1940,7 @@ function startFirestoreAutoSync() {
     try {
       const { logs } = await fetchFromX100C();
       if (!logs.length) return;
-
-      const empSnap = await fsDb.collection('employees').get();
-      const fpMap = new Map();
-      const empInfoById = new Map();
-      for (const d of empSnap.docs) {
-        const e = d.data();
-        empInfoById.set(d.id, { name: e.fullName || e.code || d.id, telegramChatId: e.telegramChatId || '' });
-        if (e.fingerprintId && (e.active || !fpMap.has(normPin(e.fingerprintId)))) {
-          fpMap.set(normPin(e.fingerprintId), d.id);
-        }
-      }
-
-      let inserted = 0;
-      let duplicates = 0;
-      let unmapped = 0;
-      const insertedLogs = [];
-      for (const l of logs) {
-        const fp = normPin(l.pin);
-        if (!fp) continue;
-        const type = mapStatusToType(l.status);
-        const empId = fpMap.get(fp) ?? null;
-        const id = buildEventId(deviceId, fp, l.timestamp, type, l.id);
-        try {
-          await fsDb.collection('attendance_logs').doc(id).create({
-            id,
-            deviceId,
-            fingerprintId: fp,
-            employeeId: empId,
-            type,
-            timestamp: l.timestamp,
-            source: 'DEVICE',
-            rawStatus: l.status ?? null,
-            note: null,
-            createdBy: 'x100c-vps-bridge',
-            receivedAt: FieldValue.serverTimestamp(),
-          });
-          inserted++;
-          insertedLogs.push({ id, fingerprintId: fp, employeeId: empId, type, timestamp: l.timestamp });
-          if (!empId) unmapped++;
-        } catch (err) {
-          if (err && (err.code === 6 || String(err.message).includes('ALREADY_EXISTS'))) {
-            duplicates++;
-          } else {
-            throw err;
-          }
-        }
-      }
-
-      if (inserted > 0) {
-        console.log(`[AutoSync] +${inserted} log baru disimpan ke Firestore (${duplicates} duplikat, ${unmapped} belum terpetakan).`);
-        void notifyNewTaps(fsDb, insertedLogs, empInfoById);
-        const devRef = fsDb.collection('fingerprint_devices').doc(deviceId);
-        const devSnap = await devRef.get().catch(() => null);
-        if (devSnap && !devSnap.exists) {
-          await devRef.set({
-            id: deviceId,
-            name: 'Solution X100-C (VPS)',
-            brand: 'Solution X100-C',
-            location: 'Kantor / Pabrik',
-            adapter: 'X100C',
-            endpoint: '',
-            serialNumber: null,
-            active: true,
-            lastSyncAt: new Date().toISOString(),
-            lastSyncSummary: `${inserted} baru, ${duplicates} duplikat (auto VPS)`,
-            createdAt: FieldValue.serverTimestamp(),
-            updatedAt: FieldValue.serverTimestamp(),
-          }).catch(() => undefined);
-        } else {
-          await devRef.set(
-            {
-              lastSyncAt: new Date().toISOString(),
-              lastSyncSummary: `${inserted} baru, ${duplicates} duplikat (auto VPS)`,
-              updatedAt: FieldValue.serverTimestamp(),
-            },
-            { merge: true },
-          ).catch(() => undefined);
-        }
-        await fsDb.collection('hr_audit_logs').add({
-          at: FieldValue.serverTimestamp(),
-          actorId: 'x100c-vps-bridge',
-          actorName: 'Bridge VPS X100-C',
-          actorRole: 'SYSTEM',
-          action: 'FINGERPRINT_INGEST',
-          entity: 'attendance_logs',
-          entityId: deviceId,
-          summary: `Auto-sync VPS: ${logs.length} dibaca, ${inserted} baru, ${duplicates} duplikat, ${unmapped} belum terpetakan`,
-          meta: null,
-        }).catch(() => undefined);
-      }
+      await ingestLogsToFirestore(fsDb, deviceId, logs, 'AutoSync');
     } catch (err) {
       console.error('[AutoSync] Gagal sinkron ke Firestore:', formatErr(err));
     } finally {

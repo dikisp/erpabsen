@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCheck, Pencil, PenLine, RefreshCw, Trash2 } from 'lucide-react';
 import type { AttendanceLog, AttendanceLogDeletion, AttendanceRecord, DeviceDeleteSyncStatus, Employee, PunchType } from '../types';
 import { STATUS_META, summarizeRecords } from '../engine/AttendanceEngine';
@@ -44,6 +44,29 @@ function useRecords(from: string, to: string) {
   return useScoped<AttendanceRecord>(COL.records, [{ field: 'date', op: '>=', value: from }, { field: 'date', op: '<=', value: to }]);
 }
 
+function useAutoProcessOnNewLogs(enabled: boolean, user: ReturnType<typeof useHr>['user'], fromDate: string, toDate: string) {
+  const { settings } = useHr();
+  const cut = `${String(settings.dayCutoffHour).padStart(2, '0')}:00`;
+  const fromIso = wibToIso(fromDate, cut);
+  const toIso = wibToIso(addDays(toDate, 1), cut);
+  const logsQ = useCollection<AttendanceLog>(
+    COL.logs,
+    enabled ? [{ field: 'timestamp', op: '>=', value: fromIso }, { field: 'timestamp', op: '<=', value: toIso }] : null,
+  );
+  const sig = logsQ.loading ? '' : `${fromDate}|${toDate}|${logsQ.data.length}|${logsQ.data.map((l) => l.id).sort().slice(-1)[0] ?? ''}`;
+  const doneSigRef = useRef('');
+  const runningRef = useRef(false);
+
+  useEffect(() => {
+    if (!enabled || !sig || sig === doneSigRef.current || runningRef.current) return;
+    runningRef.current = true;
+    doneSigRef.current = sig;
+    void processRange(user, fromDate, toDate)
+      .catch(() => { doneSigRef.current = ''; })
+      .finally(() => { runningRef.current = false; });
+  }, [enabled, sig, user, fromDate, toDate]);
+}
+
 function activeOn(e: Employee, date: string) {
   return e.startDate <= date && (e.endDate ? e.endDate >= date : e.active);
 }
@@ -53,6 +76,7 @@ function DailyTab({ date, setDate }: { date: string; setDate: (d: string) => voi
   const { user, can, employees, deptName, today, schedule, now, holidayMap } = useHr();
   const { data, loading } = useRecords(date, date);
   const { busy, run } = useAction();
+  useAutoProcessOnNewLogs(can('attendance.manage'), user, date, date);
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState('');
   const [editing, setEditing] = useState<{ e: Employee; r?: AttendanceRecord } | null>(null);
@@ -196,6 +220,7 @@ function WeeklyTab({ date, setDate }: { date: string; setDate: (d: string) => vo
   const sat = saturdayOf(monday);
   const { data, loading } = useRecords(monday, sat);
   const { busy, run } = useAction();
+  useAutoProcessOnNewLogs(can('attendance.manage'), user, monday, sat);
   const map = useMemo(() => new Map(data.map((r) => [`${r.employeeId}|${r.date}`, r])), [data]);
   const list = employees.filter((e) => dates.some((d) => activeOn(e, d)));
   const weeklyPg = usePagination(list, 10);
