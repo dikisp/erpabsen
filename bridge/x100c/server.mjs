@@ -1838,6 +1838,21 @@ async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
     }
   }
 
+  const timestamps = logs.map((l) => Date.parse(l.timestamp)).filter((n) => !Number.isNaN(n));
+  const existingTapKeys = new Set();
+  if (timestamps.length > 0) {
+    const minMs = Math.min(...timestamps) - 86_400_000;
+    const minIso = new Date(minMs).toISOString().slice(0, 10);
+    const existSnap = await fsDb.collection('attendance_logs').where('timestamp', '>=', minIso).get().catch(() => null);
+    if (existSnap) {
+      for (const d of existSnap.docs) {
+        const row = d.data();
+        const sec = Math.floor(Date.parse(row.timestamp) / 1000);
+        if (!Number.isNaN(sec)) existingTapKeys.add(`${normPin(row.fingerprintId)}|${sec}`);
+      }
+    }
+  }
+
   let inserted = 0;
   let duplicates = 0;
   let unmapped = 0;
@@ -1845,6 +1860,12 @@ async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
   for (const l of logs) {
     const fp = normPin(l.pin);
     if (!fp) continue;
+    const sec = Math.floor(Date.parse(l.timestamp) / 1000);
+    const tapKey = !Number.isNaN(sec) ? `${fp}|${sec}` : '';
+    if (tapKey && existingTapKeys.has(tapKey)) {
+      duplicates++;
+      continue;
+    }
     const type = mapStatusToType(l.status);
     const empId = fpMap.get(fp) ?? null;
     const id = buildEventId(deviceId, fp, l.timestamp, type, l.id);
@@ -1862,6 +1883,7 @@ async function ingestLogsToFirestore(fsDb, deviceId, logs, tag = 'AutoSync') {
         createdBy: 'x100c-vps-bridge',
         receivedAt: FieldValue.serverTimestamp(),
       });
+      if (tapKey) existingTapKeys.add(tapKey);
       inserted++;
       insertedLogs.push({ id, fingerprintId: fp, employeeId: empId, type, timestamp: l.timestamp });
       if (!empId) unmapped++;

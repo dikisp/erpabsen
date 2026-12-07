@@ -16,6 +16,87 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-07 12:39 (UTC+7), Antigravity
+- Permintaan: user meminta bantuan perintah `git push`.
+- Dikerjakan: memeriksa `git status` (`main`, 2 file berubah: `bridge/x100c/server.mjs` dan `CATATAN_AI.md`, remote `origin` ke `https://github.com/dikisp/erpabsen.git`) dan memberikan perintah `git add`, `git commit`, dan `git push origin main`.
+
+### 2026-12-07 12:37 (UTC+7), Antigravity
+- Permintaan: log PM2 hanya menampilkan `ok tcp` tanpa `[ADMS]`.
+- Dikerjakan: memandu 2 pemeriksaan standar ADMS pada mesin X100-C: (1) reboot mesin setelah mengubah `Cloud Server Setting`, dan (2) memastikan `Comm -> Ethernet -> Gateway` pada mesin terisi IP router pabrik (bukan `0.0.0.0`) agar mesin bisa mengakses IP publik `103.190.0.122:24483`.
+
+### 2026-12-07 12:32 (UTC+7), Antigravity
+- Permintaan: `curl.exe -i http://103.190.0.122:24483/health` dari Windows berhasil `200 OK`.
+- Dikerjakan: mengonfirmasi jalur publik ADMS (`103.190.0.122:24483`) sudah terbuka dan mengarahkan uji tap di mesin X100-C.
+
+### 2026-12-07 12:31 (UTC+7), Antigravity
+- Permintaan: user mengaktifkan Port Forwarding `24483 (public) -> 8787 (VPS)`.
+- Dikerjakan: mengarahkan uji `curl.exe -i http://103.190.0.122:24483/health` di PowerShell dan pengisian `Server Port = 24483` (`Server Address = 103.190.0.122`) di mesin X100-C.
+
+### 2026-12-07 12:31 (UTC+7), Antigravity
+- Permintaan: user mengirim screenshot panel `VPS-162` yang memakai **NAT Port Forwarding** (`Request Open Port`, 10 slot gratis).
+- Dikerjakan: memandu pembuatan port forwarding dari Public Port ke Internal Port `8787` (`+ Tambah Port`), lalu mengarahkan `Server Port` di X100-C dan tes `curl.exe` ke Public Port hasil routing tersebut.
+
+### 2026-12-07 12:29 (UTC+7), Antigravity
+- Permintaan: hasil `curl -i http://127.0.0.1:8787/health` di VPS mengembalikan `HTTP/1.1 200 OK`.
+- Dikerjakan: memastikan 100% bridge sehat di port `8787`; satu-satunya penghalang adalah Firewall/Security Group pada panel website provider VPS yang perlu mengizinkan Inbound TCP `8787`.
+
+### 2026-12-07 12:28 (UTC+7), Antigravity
+- Permintaan: `ufw status` di VPS ternyata `inactive`, namun port `8787` tetap tidak bisa diakses dari Windows.
+- Dikerjakan: menjelaskan bahwa pemblokiran berasal dari Firewall/Security Group di panel provider VPS (atau `iptables` bila ada), dan memandu cek `curl -i http://127.0.0.1:8787/health` di VPS serta membuka TCP `8787` di panel provider VPS.
+
+### 2026-12-07 12:27 (UTC+7), Antigravity
+- Permintaan: `curl.exe -i http://103.190.0.122:8787/health` dari Windows ditolak (`Could not connect to server`).
+- Dikerjakan: mengidentifikasi port `8787` diblokir firewall/security group VPS; memandu membuka TCP `8787` (`ufw allow 8787/tcp` dan panel firewall provider VPS) atau opsi menggunakan port `80` jika port `80` sudah terbuka.
+
+### 2026-12-07 12:25 (UTC+7), Antigravity
+- Permintaan: user mengirim output `pm2 logs x100c-bridge` (setelah restart hanya `ok tcp` dan tidak ada log duplikat; `[ADMS]` belum muncul).
+- Dikerjakan: mengonfirmasi AutoSync tidak menghasilkan duplikat (`ok tcp` tanpa `+1 log baru`), dan mengarahkan uji akses port `8787` dari luar VPS (`curl.exe -i http://103.190.0.122:8787/health` di PowerShell) untuk memastikan jalur ADMS mesin ke VPS terbuka.
+
+### 2026-12-07 12:22 (UTC+7), Antigravity
+- Permintaan: cara mengecek apakah data sudah tidak duplikat (`cara cek apakah data suah tidak duplicate ?`).
+- Dikerjakan: memberikan 2 cara verifikasi (cek `pm2 logs x100c-bridge` setelah tap + 30 detik, dan cek tabel **Absensi -> Log Mentah** serta notifikasi Telegram hanya muncul 1x per tap).
+
+### 2026-12-07 12:20 (UTC+7), Antigravity
+- Permintaan: user berhasil upload `server.mjs` langsung ke `/opt/x100c-bridge` VPS via `scp` melalui IP Tailscale `100.82.57.127`.
+- Dikerjakan: mengonfirmasi upload berhasil (`76KB`) dan mengingatkan `pm2 restart x100c-bridge` di VPS.
+
+### 2026-12-07 12:19 (UTC+7), Antigravity
+- Permintaan: perintah push perubahan `server.mjs` dan update ke `/opt/x100c-bridge/server.mjs` di VPS.
+- Dikerjakan: memberikan perintah `git add`, `git commit`, `git push` di PowerShell dan `git pull`, `cp`, `pm2 restart x100c-bridge` di VPS.
+
+### 2026-12-07 12:16 (UTC+7), Antigravity
+- Permintaan: memastikan data tidak menjadi double antara jalur ADMS Push dan TCP AutoSync (`data tidak akan jadi double ?`).
+- Dikerjakan: menemukan bahwa `AutoSync` memakai `deviceEventId` (`_E...`) sedangkan `ADMS` memakai `PIN_epoch_type`, sehingga menambahkan deduplikasi lintas-jalur di `ingestLogsToFirestore()` pada `bridge/x100c/server.mjs` berdasarkan `normPin(fingerprintId)|epochDetik` terhadap `attendance_logs` yang sudah ada.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit code 0).
+
+### 2026-12-07 12:14 (UTC+7), Antigravity
+- Permintaan: rincian 2 jalur komunikasi antara mesin X100-C dan VPS (`jalur apa aja yang di pakai ?`).
+- Dikerjakan: merangkum Jalur 1 (ADMS Push HTTP ke `103.190.0.122:8787` untuk tap real-time ~1–3 detik) dan Jalur 2 (TCP 4370 via Tailscale `192.168.18.201:4370` untuk sinkronisasi karyawan & cadangan AutoSync 30 detik dengan dedup Event ID).
+
+### 2026-12-07 12:14 (UTC+7), Antigravity
+- Permintaan: klarifikasi perbedaan Ethernet sebelumnya dengan ADMS sekarang (`SEBELUMNYA ITU ETHERNET SEKARANG ADMS ?`).
+- Dikerjakan: menjelaskan bahwa koneksi fisik kabel LAN/Ethernet di mesin tetap dipakai, sedangkan ADMS adalah protokol push lewat Ethernet ke `103.190.0.122:8787` (sementara TCP 4370 tetap aktif paralel untuk sinkronisasi karyawan & cadangan 30 detik; pengaturan perangkat di ERP tidak perlu diubah).
+
+### 2026-12-07 12:12 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah kecepatan sinkronisasi sekarang lebih cepat (`untuk kecepatan sekarang lebih cepat ?`).
+- Dikerjakan: menjelaskan perbandingan kecepatan — dari ~2–32 detik (polling 30 detik) menjadi **~2–5 detik** lewat ADMS Push X100-C ke `/iclock/cdata` + real-time listener di ERP & notifikasi Telegram, dengan AutoSync 30 detik sebagai cadangan.
+
+### 2026-12-07 11:58 (UTC+7), Antigravity
+- Permintaan: user mengirim log PM2 VPS yang menunjukkan `x100c-bridge` aktif di `http://0.0.0.0:8787`, TelegramBot aktif tanpa error polling, notifikasi real-time aktif, dan AutoSync 30 detik `ok tcp`.
+- Dikerjakan: mengonfirmasi seluruh layanan VPS aktif normal dan siap diuji tap di X100-C serta perintah Telegram.
+
+### 2026-12-07 11:57 (UTC+7), Antigravity
+- Permintaan: user sudah selesai menjalankan langkah sebelumnya (`sudah lanjut`).
+- Dikerjakan: memverifikasi commit terbaru `6aa5b6b` sudah di Git, mengingatkan verifikasi `curl -i http://103.190.0.122:8787/health` & `pm2 logs x100c-bridge` di VPS, mengembalikan repo GitHub ke Private, dan menawarkan deploy frontend ke Firebase Hosting.
+
+### 2026-12-07 11:52 (UTC+7), Antigravity
+- Permintaan: menanyakan apakah aman mengubah repo menjadi Public sementara untuk `git clone` di VPS.
+- Dikerjakan: mengonfirmasi aman sementara (karena `.env` & `serviceAccountKey.json` tidak ada di Git), serta memberi urutan `git clone` -> `cp` -> `pm2 restart` lalu segera kembalikan repo ke Private.
+
+### 2026-12-07 11:49 (UTC+7), Antigravity
+- Permintaan: konfirmasi apakah repository GitHub harus diubah menjadi Public (`apakah repo nya harus publik dulu ?`).
+- Dikerjakan: menegaskan repo tetap harus **Private**; di VPS cukup pakai GitHub Personal Access Token (PAT) saat `git clone`/`git pull` (dengan `credential.helper store`) atau `scp` lewat IP Tailscale / port SSH VPS.
+
 ### 2026-12-07 11:47 (UTC+7), Antigravity
 - Permintaan: `scp` ke `103.190.0.122` port `22` timeout.
 - Dikerjakan: mengarahkan jalur update via `git push` dari PowerShell lalu `git pull` & `cp` di terminal VPS (atau `scp -P <PORT_SSH>` / IP Tailscale VPS bila SSH memakai port khusus).
