@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { ArrowRight, Boxes, Fingerprint, ShieldCheck, Wallet } from 'lucide-react';
+import { ArrowRight, Boxes, Fingerprint, Moon, ShieldCheck, Sun, Wallet } from 'lucide-react';
 import { Alert, Button, Field, Input } from '@/components/ui';
 import { DEMO_USERS, resetDemo } from '@/modules/hr/services/seed';
 import { ROLE_LABEL } from '@/modules/hr/constants';
 import { useAuth } from './AuthProvider';
+import { useTheme } from './theme';
 
 export default function LoginPage() {
   const { mode, loginDemo, loginEmail, error } = useAuth();
+  const { theme, toggle } = useTheme();
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,8 +57,17 @@ export default function LoginPage() {
         <p className="relative text-xs text-slate-500">Zona waktu Asia/Jakarta · Hari kerja Senin–Sabtu · 09.00–21.00 WIB</p>
       </div>
 
-      <div className="flex items-center justify-center bg-slate-50 p-5 sm:p-10">
-        <div className="w-full max-w-md">
+      <div className="relative flex items-center justify-center bg-[#f5f6f8] p-5 dark:bg-[#0b0f19] sm:p-10">
+        <button
+          type="button"
+          onClick={toggle}
+          title={theme === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap'}
+          aria-label={theme === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap'}
+          className="absolute right-5 top-5 flex h-9 w-9 select-none items-center justify-center rounded-full bg-white text-slate-600 shadow-sm ring-1 ring-inset ring-slate-900/[0.06] transition-[transform,background-color] duration-150 ease-[var(--ease-out)] hover:bg-slate-100 active:scale-[0.96] dark:bg-slate-800 dark:text-amber-300 dark:ring-white/10 dark:hover:bg-slate-700"
+        >
+          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+        <div className="ui-surface w-full max-w-md rounded-2xl p-6 sm:p-8">
           <div className="mb-6 flex items-center gap-3 lg:hidden">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-kraft-500 text-navy-900"><Boxes className="h-5 w-5" /></div>
             <p className="font-bold">HOMYPACK ERP <span className="font-normal text-slate-500">· HR &amp; Payroll</span></p>
@@ -67,13 +78,13 @@ export default function LoginPage() {
               <p className="mt-1 text-sm text-slate-500">Mode demo — pilih peran untuk mencoba. Data tersimpan di browser ini.</p>
               <div className="mt-5 space-y-2.5">
                 {DEMO_USERS.map((u) => (
-                  <button key={u.uid} onClick={() => loginDemo(u.uid)} className="group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition hover:border-kraft-400 hover:shadow">
+                  <button key={u.uid} onClick={() => loginDemo(u.uid)} className="group flex w-full select-none items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition-[transform,border-color,box-shadow] duration-150 ease-[var(--ease-out)] hover:border-kraft-400 hover:shadow active:scale-[0.98]">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-navy-800 text-sm font-semibold text-white">{u.displayName.split(' ').map((s) => s[0]).slice(0, 2).join('')}</div>
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-slate-900">{u.label}{u.role !== 'OWNER' && <span className="ml-1.5 font-normal text-slate-500">· {u.displayName}</span>}</p>
                       <p className="truncate text-xs text-slate-500">{u.blurb}</p>
                     </div>
-                    <ArrowRight className="h-4 w-4 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-kraft-600" />
+                    <ArrowRight className="h-4 w-4 text-slate-300 transition-[transform,color] duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-kraft-600" />
                   </button>
                 ))}
               </div>

@@ -1,0 +1,125 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* Identitas HOMYPACK: kraft (amber) + navy */
+  --color-kraft-50: #fff8eb;
+  --color-kraft-100: #ffedc7;
+  --color-kraft-200: #fedb8a;
+  --color-kraft-300: #fcc24d;
+  --color-kraft-400: #fba924;
+  --color-kraft-500: #f58b0b;
+  --color-kraft-600: #d96606;
+  --color-kraft-700: #b44709;
+  --color-navy-800: #14213d;
+  --color-navy-900: #0b1428;
+  --color-navy-950: #070d1c;
+}
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: #f4f5f8;
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
+}
+
+.scroll-thin::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fade-in {
+  animation: fade-in 180ms var(--ease-out);
+}
+
+/* Transisi halus baris tabel & cegah sticky-hover di perangkat sentuh */
+tbody tr {
+  transition: background-color 120ms var(--ease-out);
+}
+tbody tr.cursor-pointer:active {
+  background-color: #f1f5f9;
+}
+@media (hover: none) {
+  tbody tr:hover {
+    background-color: transparent;
+  }
+}
+
+/* Toast enter menggunakan @starting-style (interruptible CSS transition) */
+.ui-toast {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 260ms var(--ease-out);
+}
+.ui-toast[data-exiting="true"] {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
+  pointer-events: none;
+}
+@starting-style {
+  .ui-toast {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Cetak slip gaji: aplikasi disembunyikan, hanya #print-root (portal slip) yang dicetak */
+#print-root {
+  display: none;
+}
+@media print {
+  #root {
+    display: none !important;
+  }
+  #print-root {
+    display: block;
+  }
+  body {
+    background: #fff;
+  }
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+}

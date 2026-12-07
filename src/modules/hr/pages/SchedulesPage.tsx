@@ -95,7 +95,7 @@ function ScheduleModal({ initial, onClose }: { initial: WorkSchedule; onClose: (
           <p className="mb-1.5 text-xs font-medium text-slate-600">Hari kerja</p>
           <div className="flex flex-wrap gap-1.5">
             {DAY_SHORT.map((d, i) => (
-              <button key={d} type="button" onClick={() => upd({ workDays: s.workDays.includes(i) ? s.workDays.filter((x) => x !== i) : [...s.workDays, i].sort() })} className={`h-9 w-12 rounded-lg text-xs font-medium transition ${s.workDays.includes(i) ? 'bg-navy-800 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>{d}</button>
+              <button key={d} type="button" onClick={() => upd({ workDays: s.workDays.includes(i) ? s.workDays.filter((x) => x !== i) : [...s.workDays, i].sort() })} className={`h-9 w-12 select-none rounded-lg text-xs font-medium transition-[transform,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-95 ${s.workDays.includes(i) ? 'bg-navy-800 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>{d}</button>
             ))}
           </div>
           <p className="mt-1 text-xs text-slate-400">Hari yang tidak dipilih = hari istirahat mingguan (lembur dihitung tarif hari istirahat).</p>

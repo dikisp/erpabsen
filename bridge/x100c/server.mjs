@@ -776,6 +776,197 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
   return lines.join('\n');
 }
 
+async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) {
+  const { date: today, hhmm } = getWibNow();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Format tanggal tidak valid (gunakan YYYY-MM-DD).');
+  if (date > today) throw new Error(`Tanggal ${date} belum berjalan — tidak dapat diverifikasi.`);
+
+  const [settings, schHol, empSnap, recSnap, logSnap, leaveSnap] = await Promise.all([
+    getCachedMainSettings(fsDb),
+    getCachedScheduleAndHolidays(fsDb),
+    fsDb.collection('employees').get(),
+    fsDb.collection('attendance_records').where('date', '==', date).get(),
+    fsDb.collection('attendance_logs').where('timestamp', '>=', `${date}T00:00:00+07:00`).get(),
+    fsDb.collection('leave_requests').where('endDate', '>=', date).get(),
+  ]);
+
+  const { schedule, holidays } = schHol;
+  const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
+  const lateTol = Number(settings?.lateToleranceMinutes ?? 10);
+  const workDays = schedule.workDays || [1, 2, 3, 4, 5, 6];
+  const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const isHoliday = holidays.some((h) => h.date === date);
+  const dayType = isHoliday ? 'HOLIDAY' : workDays.includes(dow) ? 'WORKDAY' : 'WEEKLY_REST';
+
+  const [sh, sm] = String(schedule.startTime || '09:00').split(':').map(Number);
+  const [eh, em] = String(schedule.endTime || '21:00').split(':').map(Number);
+  const startMin = (sh || 9) * 60 + (sm || 0);
+  const endMin = (eh || 21) * 60 + (em || 0);
+  const checkOutStartMin = Math.max(0, endMin - 15);
+  const nowIso = new Date().toISOString();
+
+  const activeEmps = empSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((e) => e.startDate <= date && (e.endDate ? e.endDate >= date : e.active !== false));
+
+  const recByEmp = new Map(recSnap.docs.map((d) => [d.data().employeeId, { id: d.id, ...d.data() }]));
+  const leaveByEmp = new Map();
+  for (const d of leaveSnap.docs) {
+    const l = d.data();
+    if (l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date) {
+      leaveByEmp.set(l.employeeId, { id: d.id, ...l });
+    }
+  }
+
+  const logsByEmp = new Map();
+  for (const d of logSnap.docs) {
+    const l = d.data();
+    if (!l.employeeId) continue;
+    const ms = Date.parse(l.timestamp);
+    if (Number.isNaN(ms)) continue;
+    const w = new Date(ms + 7 * 3600_000);
+    if (w.toISOString().slice(0, 10) !== date || w.getUTCHours() < cutoffHour) continue;
+    if (!logsByEmp.has(l.employeeId)) logsByEmp.set(l.employeeId, []);
+    logsByEmp.get(l.employeeId).push({ ...l, min: w.getUTCHours() * 60 + w.getUTCMinutes() });
+  }
+  for (const arr of logsByEmp.values()) {
+    arr.sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+  }
+
+  const batch = fsDb.batch();
+  let newlyVerified = 0;
+  let alreadyVerified = 0;
+  let hadir = 0;
+  let late = 0;
+  let incomplete = 0;
+  let leaveCount = 0;
+  let absent = 0;
+
+  for (const emp of activeEmps) {
+    const existing = recByEmp.get(emp.id);
+    if (existing) {
+      if (existing.status === 'PRESENT') hadir++;
+      else if (existing.status === 'LATE') { hadir++; late++; }
+      else if (existing.status === 'INCOMPLETE') { hadir++; incomplete++; }
+      else if (existing.status === 'SICK' || existing.status === 'IZIN' || existing.status === 'CUTI') leaveCount++;
+      else if (existing.status === 'ABSENT') absent++;
+
+      if (!existing.verified) {
+        batch.set(
+          fsDb.collection('attendance_records').doc(existing.id),
+          {
+            verified: true,
+            verifiedBy: `telegram:${actorId}`,
+            verifiedByName: actorName,
+            verifiedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        newlyVerified++;
+      } else {
+        alreadyVerified++;
+      }
+      continue;
+    }
+
+    const lv = leaveByEmp.get(emp.id);
+    const empLogs = logsByEmp.get(emp.id) || [];
+    if (dayType !== 'WORKDAY' && !lv && empLogs.length === 0) continue;
+
+    let clockIn = null;
+    let clockOut = null;
+    if (empLogs.length > 0) {
+      const explicitIn = empLogs.find((t) => t.type === 'CLOCK_IN');
+      clockIn = (explicitIn || empLogs[0]).timestamp;
+      const explicitOut = [...empLogs].reverse().find((t) => t.type === 'CLOCK_OUT');
+      if (explicitOut) {
+        clockOut = explicitOut.timestamp;
+      } else if (empLogs.length >= 2) {
+        const last = empLogs[empLogs.length - 1];
+        if (last.min >= checkOutStartMin || Date.parse(last.timestamp) - Date.parse(clockIn) >= 5 * 60_000) {
+          clockOut = last.timestamp;
+        }
+      }
+    }
+
+    let status = 'PENDING';
+    let lateMinutes = 0;
+    let workedMinutes = 0;
+    if (lv && !clockIn) {
+      status = lv.type === 'SAKIT' ? 'SICK' : lv.type === 'IZIN' ? 'IZIN' : 'CUTI';
+      leaveCount++;
+    } else if (!clockIn && !clockOut) {
+      status = dayType === 'WORKDAY' ? 'ABSENT' : 'OFF';
+      if (status === 'ABSENT') absent++;
+    } else {
+      const inW = new Date(Date.parse(clockIn) + 7 * 3600_000);
+      const inMin = inW.getUTCHours() * 60 + inW.getUTCMinutes();
+      lateMinutes = Math.max(0, inMin - startMin - lateTol) > 0 ? Math.max(0, inMin - startMin) : 0;
+      if (!clockOut) {
+        status = date < today ? 'INCOMPLETE' : lateMinutes > 0 ? 'LATE' : 'PRESENT';
+        if (status === 'INCOMPLETE') incomplete++;
+        else if (status === 'LATE') late++;
+        hadir++;
+      } else {
+        workedMinutes = Math.max(0, Math.round((Date.parse(clockOut) - Date.parse(clockIn)) / 60_000));
+        status = lateMinutes > 0 ? 'LATE' : 'PRESENT';
+        if (status === 'LATE') late++;
+        hadir++;
+      }
+    }
+
+    const recId = `${emp.id}_${date}`;
+    batch.set(
+      fsDb.collection('attendance_records').doc(recId),
+      {
+        id: recId,
+        employeeId: emp.id,
+        employeeName: emp.fullName,
+        departmentId: emp.departmentId || '',
+        date,
+        dayType,
+        status,
+        clockIn,
+        clockOut,
+        otStart: null,
+        otEnd: null,
+        lateMinutes,
+        earlyLeaveMinutes: 0,
+        workedMinutes,
+        otMinutes: 0,
+        leaveRequestId: lv?.id || null,
+        correctionIds: [],
+        logIds: empLogs.map((l) => l.id).filter(Boolean),
+        verified: true,
+        verifiedBy: `telegram:${actorId}`,
+        verifiedByName: actorName,
+        verifiedAt: FieldValue.serverTimestamp(),
+        computedAt: nowIso,
+      },
+      { merge: true },
+    );
+    newlyVerified++;
+  }
+
+  if (newlyVerified > 0) {
+    await batch.commit();
+  }
+
+  await fsDb.collection('hr_audit_logs').add({
+    at: FieldValue.serverTimestamp(),
+    actorId: `telegram:${actorId}`,
+    actorName,
+    actorRole: 'OWNER',
+    action: 'ATTENDANCE_VERIFY',
+    entity: 'attendance_records',
+    entityId: date,
+    summary: `Absensi ${date} diverifikasi via Telegram (${newlyVerified} baru diverifikasi, ${alreadyVerified} sudah terverifikasi, ${incomplete} belum tap pulang)`,
+    meta: null,
+  }).catch(() => undefined);
+
+  return { date, hhmm, newlyVerified, alreadyVerified, total: newlyVerified + alreadyVerified, hadir, late, incomplete, leaveCount, absent };
+}
+
 const MAIN_SETTINGS_TTL_MS = 5 * 60_000;
 let mainSettingsCache = null;
 let mainSettingsFetchedAt = 0;
@@ -838,7 +1029,10 @@ function startTelegramScheduler(fsDb) {
         if (sentMemory.has(key) || stateData[key]) continue;
         sentMemory.add(key);
         const text = await buildDailyTelegramReport(fsDb, kind, settings);
-        await sendTelegramMessage(text, tg.chatId, { parse_mode: 'HTML' });
+        await sendTelegramMessage(text, tg.chatId, {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [[{ text: `✅ Verifikasi Absensi (${date})`, callback_data: `mgr_att_ver:${date}` }]] },
+        });
         await stateRef.set({ [key]: new Date().toISOString() }, { merge: true }).catch(() => undefined);
         console.log(`[Telegram] Laporan ${kind} (${date} ${hhmm} WIB) terkirim.`);
       }
@@ -853,7 +1047,8 @@ const TELEGRAM_MENU_KEYBOARD = {
   keyboard: [
     [{ text: '/laporan' }, { text: '/pagi' }],
     [{ text: '/absensi' }, { text: '/lembur' }],
-    [{ text: '/status' }, { text: '/help' }],
+    [{ text: '/verifikasi' }, { text: '/status' }],
+    [{ text: '/help' }],
   ],
   resize_keyboard: true,
 };
@@ -1433,6 +1628,31 @@ function startTelegramBotListener(fsDb) {
         await clearButtons();
         return;
       }
+
+      if (actionKey === 'mgr_att_ver') {
+        const targetDate = docId || getWibNow().date;
+        try {
+          const res = await verifyAttendanceDateFromTelegram(fsDb, targetDate, actorId, actorName);
+          await clearButtons();
+          const lines = [
+            '✅ <b>Absensi Berhasil Diverifikasi</b>',
+            '',
+            `📅 ${escHtml(fmtIndoDate(res.date))}`,
+            `👤 Diverifikasi oleh: <b>${escHtml(actorName)}</b> (${escHtml(res.hhmm)} WIB)`,
+            '',
+            `  • Baru diverifikasi: <b>${res.newlyVerified} orang</b>`,
+            `  • Sudah terverifikasi sebelumnya: <b>${res.alreadyVerified} orang</b>`,
+            `  • Hadir: <b>${res.hadir}</b> · Terlambat: <b>${res.late}</b> · Izin/Sakit/Cuti: <b>${res.leaveCount}</b> · Tidak Hadir: <b>${res.absent}</b>`,
+          ];
+          if (res.incomplete > 0) {
+            lines.push(`  ⚠️ Belum tap pulang: <b>${res.incomplete} orang</b>`);
+          }
+          await sendTelegramMessage(lines.join('\n'), String(chatId), { parse_mode: 'HTML' });
+        } catch (err) {
+          await sendTelegramMessage(`⚠️ Gagal verifikasi absensi ${targetDate}: ${formatErr(err)}`, String(chatId));
+        }
+        return;
+      }
     }
 
     if (data.startsWith('lv_')) {
@@ -1697,31 +1917,86 @@ function startTelegramBotListener(fsDb) {
         '• /pagi — Laporan absensi pagi ini',
         '• /absensi atau /hadir — Ringkasan kehadiran saat ini',
         '• /lembur — Status lembur hari ini',
+        '• /verifikasi — Verifikasi absensi hari ini / kemarin',
         '• /status — Cek koneksi Bridge VPS & mesin X100-C',
       ].join('\n');
       await sendTelegramMessage(help, String(chatId), { reply_markup: TELEGRAM_MENU_KEYBOARD });
       return;
     }
 
+    if (cmd === '/verifikasi') {
+      const arg = rawText.replace(/^\/verifikasi\s*/i, '').trim();
+      const today = getWibNow().date;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(arg)) {
+        const actorName = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || msg.from?.username || 'Owner/HR';
+        const actorId = String(msg.from?.id || chatId || '');
+        try {
+          const res = await verifyAttendanceDateFromTelegram(fsDb, arg, actorId, actorName);
+          await sendTelegramMessage(
+            [
+              '✅ <b>Absensi Berhasil Diverifikasi</b>',
+              '',
+              `📅 ${escHtml(fmtIndoDate(res.date))}`,
+              `👤 Diverifikasi oleh: <b>${escHtml(actorName)}</b> (${escHtml(res.hhmm)} WIB)`,
+              `• Baru diverifikasi: <b>${res.newlyVerified}</b> · Sudah sebelumnya: <b>${res.alreadyVerified}</b>`,
+              `• Hadir: <b>${res.hadir}</b> · Terlambat: <b>${res.late}</b> · Izin/Sakit/Cuti: <b>${res.leaveCount}</b> · Tidak Hadir: <b>${res.absent}</b>`,
+            ].join('\n'),
+            String(chatId),
+            { parse_mode: 'HTML' },
+          );
+        } catch (err) {
+          await sendTelegramMessage(`⚠️ Gagal verifikasi absensi ${arg}: ${formatErr(err)}`, String(chatId));
+        }
+        return;
+      }
+      const yesterday = addDaysStr(today, -1);
+      await sendTelegramMessage(
+        `📋 <b>Verifikasi Absensi via Telegram</b>\n\nPilih tanggal absensi yang ingin diverifikasi (atau ketik <code>/verifikasi YYYY-MM-DD</code>):`,
+        String(chatId),
+        {
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: `✅ Hari Ini (${today})`, callback_data: `mgr_att_ver:${today}` }],
+              [{ text: `📅 Kemarin (${yesterday})`, callback_data: `mgr_att_ver:${yesterday}` }],
+            ],
+          },
+        },
+      );
+      return;
+    }
+
     if (cmd === '/laporan' || cmd === '/rekap') {
+      const { date } = getWibNow();
       const text = await buildDailyTelegramReport(fsDb, 'evening', settings);
-      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
+      await sendTelegramMessage(text, String(chatId), {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: `✅ Verifikasi Absensi (${date})`, callback_data: `mgr_att_ver:${date}` }]] },
+      });
       return;
     }
 
     if (cmd === '/pagi') {
+      const { date } = getWibNow();
       const text = await buildDailyTelegramReport(fsDb, 'morning', settings);
-      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
+      await sendTelegramMessage(text, String(chatId), {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: `✅ Verifikasi Absensi (${date})`, callback_data: `mgr_att_ver:${date}` }]] },
+      });
       return;
     }
 
     if (cmd === '/absensi' || cmd === '/hadir') {
+      const { date } = getWibNow();
       const tg = settings.telegram || {};
       const text = await buildDailyTelegramReport(fsDb, 'evening', {
         ...settings,
         telegram: { ...tg, includeAttendance: true, includeOvertime: false, includeSaturdayReminder: false },
       });
-      await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML' });
+      await sendTelegramMessage(text, String(chatId), {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: `✅ Verifikasi Absensi (${date})`, callback_data: `mgr_att_ver:${date}` }]] },
+      });
       return;
     }
 

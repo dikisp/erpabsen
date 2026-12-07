@@ -90,11 +90,13 @@ const base = (over: any = {}) => ({ periodStart: MON, employees: [E()], departme
 const full = calculatePayroll(base());
 ok(full.records[0].basePay === 600000 && full.records[0].net === 600000 && full.blockers.length === 0, 'minggu penuh 6 hari × 100rb = 600.000, tanpa blocker');
 const unver = calculatePayroll(base({ records: week.map((d) => R(d, 'PRESENT', d !== week[5])) }));
-ok(!unver.saturdayVerified && unver.blockers.length > 0, 'absensi Sabtu belum diverifikasi → blocker (payroll tidak boleh difinalisasi)');
-const early = calculatePayroll(base({ nowIso: wibToIso(week[5], '15:00') }));
-ok(!early.saturdayVerified && early.blockers.some((b: string) => b.includes('belum selesai')), 'sebelum jam kerja Sabtu selesai → blocker');
+ok(!unver.saturdayVerified && unver.blockers.length === 0 && unver.warnings.length > 0, 'absensi Sabtu belum diverifikasi → tetap bisa diproses di hari Sabtu (hanya warning)');
+const earlySat = calculatePayroll(base({ nowIso: wibToIso(week[5], '09:30') }));
+ok(!earlySat.saturdayVerified && earlySat.blockers.length === 0 && earlySat.warnings.some((w: string) => w.includes('belum selesai')), 'Sabtu pagi sebelum jam pulang → bisa dihitung & difinalisasi tanpa blocker');
+const beforeSat = calculatePayroll(base({ nowIso: wibToIso(week[4], '18:00') }));
+ok(!beforeSat.saturdayVerified && beforeSat.blockers.length > 0, 'sebelum hari Sabtu (Jumat) → tetap diblokir');
 const noSat = calculatePayroll(base({ records: week.slice(0, 5).map((d) => R(d)) }));
-ok(!noSat.saturdayVerified, 'record Sabtu belum diproses → blocker');
+ok(!noSat.saturdayVerified && noSat.blockers.length === 0, 'Sabtu record belum diproses → tetap bisa diproses di hari Sabtu');
 const wageChange = calculatePayroll(base({ employees: [E({ wageHistory: [{ effectiveDate: '2025-01-01', dailyWage: 100000 }, { effectiveDate: week[2], dailyWage: 120000 }], dailyWage: 120000 })] }));
 ok(wageChange.records[0].basePay === 2 * 100000 + 4 * 120000, 'upah berubah di tengah pekan: Sen–Sel 100rb, Rab–Sab 120rb = 680.000');
 ok(wageOn({ dailyWage: 120000, wageHistory: [{ effectiveDate: '2025-01-01', dailyWage: 100000 }, { effectiveDate: week[2], dailyWage: 120000 }] as any }, week[1]) === 100000, 'wageOn memakai upah yang berlaku pada tanggal tsb');

@@ -81,21 +81,25 @@ export function calculatePayroll(input: PayrollInput): PayrollCalculation {
   const blockers: string[] = [];
   const warnings: string[] = [];
 
-  // ---- Gerbang verifikasi absensi Sabtu ----
+  // ---- Status kesiapan Sabtu (boleh dihitung & dibayar mulai Sabtu pagi) ----
+  const nowDate = toWib(input.nowIso).date;
   const satType = getDayType(periodEnd, schedule, holidays);
   let saturdayVerified = true;
-  if (satType === 'WORKDAY') {
+  if (nowDate < periodEnd) {
+    saturdayVerified = false;
+    blockers.push(`Periode payroll baru dapat difinalisasi mulai hari Sabtu ${periodEnd}.`);
+  } else if (satType === 'WORKDAY') {
     const end = wibToIso(periodEnd, schedule.endTime);
     if (input.nowIso < end) {
       saturdayVerified = false;
-      blockers.push(`Jam kerja Sabtu ${periodEnd} (${schedule.endTime} WIB) belum selesai — payroll belum dapat difinalisasi.`);
+      warnings.push(`Jam kerja Sabtu ${periodEnd} (${schedule.endTime} WIB) belum selesai — payroll tetap dapat dihitung & diproses mulai Sabtu pagi.`);
     }
     const need = employees.filter((e) => e.startDate <= periodEnd && (!e.endDate || e.endDate >= periodEnd));
     const missing = need.filter((e) => !rec.get(`${e.id}|${periodEnd}`));
     const unverified = need.filter((e) => rec.get(`${e.id}|${periodEnd}`) && !rec.get(`${e.id}|${periodEnd}`)!.verified);
     if (missing.length || unverified.length) {
       saturdayVerified = false;
-      blockers.push(`Absensi Sabtu ${periodEnd} belum diverifikasi Admin (${missing.length} belum diproses, ${unverified.length} belum diverifikasi).`);
+      warnings.push(`Absensi Sabtu ${periodEnd} belum seluruhnya diverifikasi (${missing.length} belum diproses, ${unverified.length} belum diverifikasi).`);
     }
   }
 

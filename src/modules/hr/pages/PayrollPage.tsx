@@ -51,7 +51,7 @@ export default function PayrollPage() {
 
   return (
     <>
-      <PageHeader title="Payroll Mingguan" subtitle="Upah harian · periode Senin–Sabtu · dibayar Sabtu setelah jam kerja. Perhitungan dilakukan PayrollEngine di sisi backend, bukan dari angka UI." actions={<PeriodNav mode="week" value={period} onChange={setPeriod} />} />
+      <PageHeader title="Payroll Mingguan" subtitle="Upah harian · periode Senin–Sabtu · dapat dihitung dan diproses mulai Sabtu pagi untuk pembayaran sore." actions={<PeriodNav mode="week" value={period} onChange={setPeriod} />} />
 
       {runsQ.loading ? <Spinner /> : !run ? (
         <Card>
@@ -60,7 +60,7 @@ export default function PayrollPage() {
           ) : (
             <div className="space-y-4">
               <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-                <div><h3 className="font-semibold text-slate-900">Belum ada payroll {fmtDateId(monday)} – {fmtDateId(saturdayOf(monday))}</h3><p className="text-sm text-slate-500">Payroll dibuat otomatis (DRAFT) setelah absensi Sabtu diverifikasi, atau hitung sekarang untuk pratinjau.</p></div>
+                <div><h3 className="font-semibold text-slate-900">Belum ada payroll {fmtDateId(monday)} – {fmtDateId(saturdayOf(monday))}</h3><p className="text-sm text-slate-500">Payroll dapat langsung dihitung mulai Sabtu pagi atau dibuat otomatis (DRAFT) setelah absensi Sabtu diproses.</p></div>
                 {can('payroll.prepare') && <Button icon={<Calculator className="h-4 w-4" />} loading={busy} onClick={() => act(() => calculateRun(user, monday), 'Draft payroll dibuat')}>Hitung Payroll</Button>}
               </div>
               {preview && (

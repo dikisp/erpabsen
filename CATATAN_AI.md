@@ -7,15 +7,86 @@
   - Bridge (`bridge/x100c/server.mjs`) berjalan di VPS via PM2 + Tailscale (`192.168.18.201:4370`) + Tailscale Funnel HTTPS, dengan **AutoSync tiap 30 detik langsung ke Firestore** (`attendance_logs`).
   - Frontend (`X100CAdapter.ts`, `DeviceConnectionService.ts`, `DevicesPage.tsx`): mendukung tarik log, cek status koneksi, sinkronisasi karyawan 2 arah + auto-import pengguna baru mesin menjadi karyawan ERP, riwayat sinkronisasi, dan input Token Bridge di memori sesi.
 - `AttendanceEngine.ts`: tap sebelum jam masuk jadwal (`09:00`) tetap dihitung hadir (`PRESENT`), durasi kerja dihitung mulai `09:00`.
-- Verifikasi terakhir: `tsc --noEmit` lulus, `node --check bridge/x100c/server.mjs` lulus, `node scripts/smoke.mjs` lulus (53 engine + 53 smoke).
+- **Backup Desain Lama (Kata kunci: `Kembalikan desain`)**: salinan desain sebelum redesign tersimpan di `.design-backup/` (`src/index.css`, `src/components/ui.tsx`, `src/app/Shell.tsx`, `src/app/LoginPage.tsx`). Jika user mengetik **"Kembalikan desain"**, salin balik semua file dari `.design-backup/` ke `src/` lalu jalankan `tsc --noEmit` & `vite build`.
+- Verifikasi terakhir: `tsc --noEmit` lulus, `vite build` lulus (`dist/index.html` 2,115.04 kB), `node --check bridge/x100c/server.mjs` lulus, `node scripts/smoke.mjs` lulus (66 engine + 53 smoke).
 
 ## Langkah berikutnya
 - Upload `bridge/x100c/server.mjs` ke VPS (`scp bridge\x100c\server.mjs root@100.82.57.127:/opt/x100c-bridge`) dan `pm2 restart x100c-bridge` agar perbaikan kuota Firestore (`knownTapKeys` + cache), aturan 1 Chat ID, format laporan baru, dan menu `/cekabsen` langsung aktif.
-- Deploy frontend (`npm run build` + `firebase deploy --only hosting`) agar validasi 1 Telegram Chat ID juga aktif di web.
+- Deploy frontend (`npm run build` + `firebase deploy --only hosting`) agar aturan hitung/bayar payroll mulai Sabtu pagi & validasi 1 Telegram Chat ID aktif di web.
 - Jalankan `git add .`, `git commit`, dan `git push origin main` ke `https://github.com/dikisp/erpabsen.git`.
 - Tawarkan perbaikan bug normalisasi ID fingerprint berawalan nol di `processRange` & `employeeService` (temuan log `04:03`); tunggu persetujuan user.
 
 ## Log (terbaru di atas)
+
+### 2026-12-08 00:58 (UTC+7), Antigravity
+- Permintaan: tambahkan icon website (favicon) berbentuk logo fingerprint.
+- Dikerjakan: menambahkan `<link rel="icon" type="image/svg+xml" ...>` inline SVG logo sidik jari (latar navy `#0b1428`, garis oranye/kraft `#f58b0b`) ke `index.html` agar langsung ter-inline pada single-file build.
+- Verifikasi: `vite build` lulus (exit 0, `dist/index.html` 2,127.95 kB).
+
+### 2026-12-07 22:09 (UTC+7), Antigravity
+- Permintaan: tambahkan fitur mode gelap dan terang (Dark / Light mode).
+- Dikerjakan:
+  - `src/app/theme.ts` & `src/main.tsx`: state tema (`homypack_theme` di `localStorage`) dengan `initTheme()` sebelum render dan supresi transisi sementara saat pergantian tema agar warna tidak *smear* (aturan `better-ui`).
+  - `src/index.css`: menambahkan `@custom-variant dark (&:where(.dark, .dark *));` serta aturan `.dark` untuk background, `.ui-surface`, teks, border, dan hover baris tabel.
+  - `src/components/ui.tsx`, `src/app/Shell.tsx`, `src/app/LoginPage.tsx`: menambahkan tombol toggle Matahari/Bulan di header atas & halaman login, serta dukungan `dark:` pada komponen UI (`Button`, `Tabs`, `Table`, `Input`, `Modal`, `Drawer`).
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,127.35 kB).
+
+### 2026-12-07 22:06 (UTC+7), Antigravity
+- Permintaan: ubah seluruh tampilan desain UI ERP memakai skill `apple-design`, `better-ui`, dan `emil-design-eng`, dengan kemampuan kembali ke desain sebelumnya lewat kata kunci `"Kembalikan desain"`.
+- Dikerjakan:
+  - Menyimpan backup persis desain lama ke `.design-backup/` (`src/index.css`, `src/components/ui.tsx`, `src/app/Shell.tsx`, `src/app/LoginPage.tsx`).
+  - `src/index.css`: menambahkan ambient radial tint lembut, `-webkit-tap-highlight-color: transparent`, serta `.ui-surface` dengan elevasi shadow bertingkat & `border: 1px solid transparent`.
+  - `src/components/ui.tsx`: menerapkan radius konsentris (`rounded-2xl` card, `rounded-xl` tombol/input/icon), tombol tekan `active:scale-[0.96]` + highlight atas tipis, `Tabs` bergaya **Apple Segmented Pill** yang bergeser mulus, `Table` terbungkus container `rounded-xl`, `Avatar` `outline-black/10`, `Modal` & `Drawer` dengan `overscroll-contain` & backdrop blur halus, serta `Toast` kaca gelap.
+  - `src/app/Shell.tsx` & `src/app/LoginPage.tsx`: sidebar navy bergradasi dengan kartu profil bawah, header atas *frosted glass* (`backdrop-blur-xl bg-white/75`) + pill jam WIB, dan kartu login `.ui-surface`.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,115.04 kB).
+
+### 2026-12-07 21:52 (UTC+7), Antigravity
+- Permintaan: terapkan seluruh 6 perbaikan animasi & micro-interaction dari review Emil Kowalski.
+- Dikerjakan:
+  - `src/app/LoginPage.tsx`: mengganti `transition` dengan properti spesifik + `select-none active:scale-[0.98]` pada kartu akun demo serta transisi spesifik pada ikon panah.
+  - `src/modules/hr/pages/DashboardPage.tsx`: menambahkan `group`, `select-none`, `active:scale-[0.98]`, dan transisi panah hover pada kartu pintasan.
+  - `src/modules/hr/pages/SchedulesPage.tsx`: menambahkan `select-none`, properti transisi spesifik, dan `active:scale-95` pada tombol toggle hari kerja.
+  - `src/components/ui.tsx` & `src/index.css`: menambahkan animasi keluar `ToastProvider` (`data-exiting="true"`, `150ms var(--ease-out)`) serta `void document.body.offsetHeight` di `useAnimatedPresence` agar frame awal selalu ter-paint sebelum transisi buka Modal/Drawer.
+  - `src/app/Shell.tsx`: menghapus `animate-fade-in` pada `<main>` agar navigasi terasa instan.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,093.84 kB).
+
+### 2026-12-07 21:40 (UTC+7), Antigravity
+- Permintaan: rapikan hover/active state tombol, perpindahan tab, dan transisi elemen pada tabel/panel ERP tanpa memperlambat interaksi (Emil Kowalski).
+- Dikerjakan:
+  - `src/components/ui.tsx`: menambahkan `select-none` pada `Button` agar klik cepat tidak menyeleksi teks; menambahkan indikator garis aktif bergeser halus (`translateX` + `width`, `200ms var(--ease-out)`) pada `Tabs`.
+  - `src/index.css`: menambahkan transisi `background-color 120ms var(--ease-out)` & feedback `:active` pada baris tabel `tbody tr.cursor-pointer`, serta `@media (hover: none)` agar hover tabel tidak menempel di layar sentuh.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,092.34 kB).
+
+### 2026-12-07 21:38 (UTC+7), Antigravity
+- Permintaan: perbaiki animasi buka-tutup modal & drawer agar tidak kaku/berlebih dan tetap terasa cepat saat dibuka (Emil Kowalski).
+- Dikerjakan: memperbarui `src/components/ui.tsx` dan `src/app/Shell.tsx`:
+  - Mempersingkat `useAnimatedPresence` menjadi 1 `requestAnimationFrame` (tanpa jeda double-rAF), menambahkan `pointer-events-none` saat proses tutup agar klik di belakang tidak terblokir, dan menambahkan body scroll lock di `Drawer`.
+  - Mempercepat durasi masuk `Modal` (`180ms`, `scale-[0.97] -> 1`, tutup `130ms`, hapus `backdrop-blur-[1px]`) dan `Drawer` (`240ms` `--ease-drawer`, tutup `160ms`), serta drawer navigasi mobile (`240ms` masuk, `160ms` tutup).
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,090.17 kB).
+
+### 2026-12-07 21:35 (UTC+7), Antigravity
+- Permintaan: tinjau & rapikan animasi serta micro-interaction UI ERP menggunakan filosofi Emil Kowalski (`emil-design-eng`) tanpa mengubah tata letak, warna, atau logika bisnis.
+- Dikerjakan:
+  - `src/index.css`: menambahkan kurva easing kustom (`--ease-out`, `--ease-in-out`, `--ease-drawer`), transisi toast `@starting-style` (`.ui-toast`), dan dukungan `@media (prefers-reduced-motion: reduce)`.
+  - `src/components/ui.tsx`: menambahkan `useAnimatedPresence` agar `Modal` (scale `0.96 -> 1` centered, exit lebih cepat) & `Drawer` (slide dari kanan dengan `--ease-drawer`) bertransisi interruptible saat buka/tutup; menambahkan `active:scale-[0.97]` dan properti transisi spesifik (tanpa `transition: all`) pada `Button`, `Tabs`, `Pagination`, `Checkbox`, serta transisi fokus halus pada `inputCls`.
+  - `src/app/Shell.tsx`: menerapkan `useAnimatedPresence` & `--ease-drawer` pada drawer navigasi mobile serta properti transisi spesifik + `:active` feedback pada link/tombol navigasi.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,090.42 kB).
+
+### 2026-12-07 18:14 (UTC+7), Antigravity
+- Permintaan: verifikasi absen bisa dilakukan lewat Telegram oleh Owner/HR.
+- Dikerjakan: memperbarui `bridge/x100c/server.mjs`:
+  - Menambahkan `verifyAttendanceDateFromTelegram` untuk memverifikasi `attendance_records` pada tanggal tertentu (memproses `attendance_logs` & `leave_requests` bila record belum ada, menandai `verified: true`, dan mencatat `ATTENDANCE_VERIFY` ke `hr_audit_logs`).
+  - Menambahkan perintah & tombol `/verifikasi` (serta `/verifikasi YYYY-MM-DD`) pada `TELEGRAM_MENU_KEYBOARD` dan `/help` khusus Owner/HR (`isAllowedChat`).
+  - Menambahkan tombol inline `✅ Verifikasi Absensi (<tanggal>)` (`mgr_att_ver:<tanggal>`) langsung di bawah laporan `/laporan`, `/pagi`, `/absensi`, dan laporan otomatis pagi/sore.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-07 13:59 (UTC+7), Antigravity
+- Permintaan: sistem hitung gaji harus bisa dilakukan tiap hari Sabtu sejak Sabtu pagi tanpa menunggu jam pulang selesai karena gaji diberikan sore sekitar jam 5.
+- Dikerjakan:
+  - `src/modules/hr/engine/PayrollEngine.ts`: mengubah gerbang Sabtu sehingga mulai hari Sabtu (`nowDate >= periodEnd`), jam kerja Sabtu belum selesai maupun absensi Sabtu belum diproses/diverifikasi tidak lagi menjadi `blockers` melainkan hanya `warnings` informatif; blocker hanya aktif jika masih sebelum hari Sabtu (`nowDate < periodEnd`).
+  - `src/modules/hr/pages/PayrollPage.tsx`: memperbarui keterangan halaman & kartu kosong agar mencerminkan payroll dapat dihitung & diproses mulai Sabtu pagi.
+  - `scripts/engine-entry.ts`: memperbarui assertion uji gerbang Sabtu untuk perilaku baru (Sabtu pagi bisa diproses tanpa blocker, Jumat tetap diblokir).
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` lulus (exit 0) dan `node scripts/smoke.mjs` lulus (66 engine + 53 smoke).
 
 ### 2026-12-07 13:20 (UTC+7), Antigravity
 - Permintaan: user meminta panduan perintah `git push`.

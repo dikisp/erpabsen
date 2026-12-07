@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -16,6 +17,12 @@
   --color-navy-950: #070d1c;
 }
 
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
 html,
 body,
 #root {
@@ -24,9 +31,91 @@ body,
 
 body {
   font-family: var(--font-sans);
-  background: #f4f5f8;
+  background-color: #f5f6f8;
+  background-image: radial-gradient(1100px 380px at 55% -120px, rgba(245, 139, 11, 0.06), transparent);
+  background-repeat: no-repeat;
   color: #0f172a;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+a,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Elevasi bertingkat ala Apple / better-ui (border transparan untuk forced-colors) */
+.ui-surface {
+  background: #ffffff;
+  border: 1px solid transparent;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 18px rgba(15, 23, 42, 0.035),
+    0 0 0 1px rgba(15, 23, 42, 0.055);
+}
+
+/* Mode Gelap menyeluruh untuk seluruh komponen & halaman ERP */
+.dark body {
+  background-color: #0b0f19;
+  background-image: radial-gradient(1100px 380px at 55% -120px, rgba(245, 139, 11, 0.08), transparent);
+  color: #f1f5f9;
+}
+.dark .ui-surface {
+  background: #131a29;
+  border-color: transparent;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.38),
+    0 8px 24px rgba(0, 0, 0, 0.32),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.dark .scroll-thin::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+.dark .text-slate-900 {
+  color: #f8fafc;
+}
+.dark .text-slate-800 {
+  color: #f1f5f9;
+}
+.dark .text-slate-700 {
+  color: #e2e8f0;
+}
+.dark .text-slate-600 {
+  color: #cbd5e1;
+}
+.dark .text-slate-500 {
+  color: #94a3b8;
+}
+.dark .border-slate-200,
+.dark .border-slate-300 {
+  border-color: rgba(148, 163, 184, 0.18);
+}
+.dark .border-slate-100 {
+  border-color: rgba(148, 163, 184, 0.11);
+}
+.dark .bg-white {
+  background-color: #131a29;
+}
+.dark .bg-slate-50 {
+  background-color: rgba(30, 41, 59, 0.6);
+}
+.dark .bg-slate-100 {
+  background-color: rgba(30, 41, 59, 0.85);
+}
+@media (hover: hover) {
+  .dark .hover\:bg-slate-50:hover {
+    background-color: rgba(51, 65, 85, 0.5);
+  }
+  .dark .hover\:bg-slate-100:hover {
+    background-color: rgba(51, 65, 85, 0.7);
+  }
+  .dark tbody tr:hover {
+    background-color: rgba(51, 65, 85, 0.38);
+  }
+}
+.dark tbody tr.cursor-pointer:active {
+  background-color: rgba(51, 65, 85, 0.55);
 }
 
 .scroll-thin::-webkit-scrollbar {
@@ -35,7 +124,7 @@ body {
 }
 .scroll-thin::-webkit-scrollbar-thumb {
   background: #cbd5e1;
-  border-radius: 8px;
+  border-radius: 999px;
 }
 
 @keyframes fade-in {
@@ -49,7 +138,53 @@ body {
   }
 }
 .animate-fade-in {
-  animation: fade-in 0.18s ease-out;
+  animation: fade-in 180ms var(--ease-out);
+}
+
+/* Transisi halus baris tabel & cegah sticky-hover di perangkat sentuh */
+tbody tr {
+  transition: background-color 120ms var(--ease-out);
+}
+tbody tr.cursor-pointer:active {
+  background-color: #f1f5f9;
+}
+@media (hover: none) {
+  tbody tr:hover {
+    background-color: transparent;
+  }
+}
+
+/* Toast enter menggunakan @starting-style (interruptible CSS transition) */
+.ui-toast {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 260ms var(--ease-out);
+}
+.ui-toast[data-exiting="true"] {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
+  pointer-events: none;
+}
+@starting-style {
+  .ui-toast {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Cetak slip gaji: aplikasi disembunyikan, hanya #print-root (portal slip) yang dicetak */

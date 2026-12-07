@@ -220,7 +220,7 @@ function PersonalDashboard() {
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         {[['/leave', 'Ajukan izin / sakit / cuti', CalendarOff], ['/corrections', 'Ajukan koreksi absensi', Clock], ['/slips', 'Lihat slip gaji', Receipt]].map(([href, label, Icon]) => {
           const I = Icon as typeof Clock;
-          return <a key={href as string} href={`#${href}`} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm font-medium shadow-sm transition hover:border-kraft-400"><I className="h-5 w-5 text-kraft-600" />{label as string}<ArrowRight className="ml-auto h-4 w-4 text-slate-300" /></a>;
+          return <a key={href as string} href={`#${href}`} className="group flex select-none items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm font-medium shadow-sm transition-[transform,border-color] duration-150 ease-[var(--ease-out)] hover:border-kraft-400 active:scale-[0.98]"><I className="h-5 w-5 text-kraft-600" />{label as string}<ArrowRight className="ml-auto h-4 w-4 text-slate-300 transition-[transform,color] duration-150 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-kraft-600" /></a>;
         })}
       </div>
     </>
