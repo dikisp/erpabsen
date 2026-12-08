@@ -29,6 +29,14 @@ const BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1';
 const BRIDGE_PORT = Number(process.env.BRIDGE_PORT || 8787);
 const BRIDGE_TOKEN = (process.env.BRIDGE_TOKEN || '').trim();
 
+const wibLogStamp = () => `[${new Date(Date.now() + 7 * 3600_000).toISOString().replace('T', ' ').slice(0, 19)} WIB]`;
+const rawLog = console.log.bind(console);
+const rawWarn = console.warn.bind(console);
+const rawErr = console.error.bind(console);
+console.log = (...args) => rawLog(wibLogStamp(), ...args);
+console.warn = (...args) => rawWarn(wibLogStamp(), ...args);
+console.error = (...args) => rawErr(wibLogStamp(), ...args);
+
 function corsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
@@ -636,10 +644,11 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
   const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
   const lateTol = Number(settings?.lateToleranceMinutes ?? 10);
 
+  const dayStartUtcIso = new Date(Date.parse(`${date}T00:00:00+07:00`)).toISOString();
   const [empSnap, recSnap, logSnap, otSnap, leaveSnap, schSnap] = await Promise.all([
     fsDb.collection('employees').get(),
     fsDb.collection('attendance_records').where('date', '==', date).get(),
-    fsDb.collection('attendance_logs').where('timestamp', '>=', `${date}T00:00:00+07:00`).get(),
+    fsDb.collection('attendance_logs').where('timestamp', '>=', dayStartUtcIso).get(),
     fsDb.collection('overtime_requests').where('date', '==', date).get(),
     fsDb.collection('leave_requests').where('endDate', '>=', date).get(),
     fsDb.collection('work_schedules').where('isDefault', '==', true).limit(1).get(),
@@ -650,6 +659,11 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
     .map((d) => ({ id: d.id, ...d.data() }))
     .filter((e) => e.startDate <= date && (e.endDate ? e.endDate >= date : e.active !== false));
 
+  const fpToEmpId = new Map();
+  for (const e of activeEmps) {
+    if (e.fingerprintId) fpToEmpId.set(normPin(e.fingerprintId), e.id);
+  }
+
   const recByEmp = new Map(recSnap.docs.map((d) => [d.data().employeeId, d.data()]));
   const leaveByEmp = new Map();
   for (const d of leaveSnap.docs) {
@@ -659,20 +673,23 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
     }
   }
 
-  // Fallback tap mentah hari ini (jika attendance_records belum diproses oleh web)
-  const firstTapByEmp = new Map();
+  // Gabungkan tap mentah hari ini (agar laporan Telegram selalu akurat meski web belum dibuka/diproses ulang)
+  const tapsByEmp = new Map();
   const [sh, sm] = String(schedule.startTime || '09:00').split(':').map(Number);
+  const [eh, em] = String(schedule.endTime || '21:00').split(':').map(Number);
   const startMin = (sh || 9) * 60 + (sm || 0);
+  const endMin = (eh || 21) * 60 + (em || 0);
+  const checkOutStartMin = Math.max(startMin + 60, endMin - 15);
   const logs = logSnap.docs.map((d) => d.data()).sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
   for (const l of logs) {
-    if (!l.employeeId) continue;
+    const empId = l.employeeId || fpToEmpId.get(normPin(l.fingerprintId));
+    if (!empId) continue;
     const ms = Date.parse(l.timestamp);
     if (Number.isNaN(ms)) continue;
     const w = new Date(ms + 7 * 3600_000);
-    if (w.getUTCHours() < cutoffHour) continue;
-    if (!firstTapByEmp.has(l.employeeId)) {
-      firstTapByEmp.set(l.employeeId, { iso: l.timestamp, min: w.getUTCHours() * 60 + w.getUTCMinutes() });
-    }
+    if (w.toISOString().slice(0, 10) !== date || w.getUTCHours() < cutoffHour) continue;
+    if (!tapsByEmp.has(empId)) tapsByEmp.set(empId, []);
+    tapsByEmp.get(empId).push({ iso: l.timestamp, type: l.type, min: w.getUTCHours() * 60 + w.getUTCMinutes(), ms });
   }
 
   const title = kind === 'morning' ? 'Laporan Absensi Pagi' : 'Laporan Absensi Akhir Hari';
@@ -697,24 +714,38 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
         leaveList.push(`${name} (${escHtml(lv.type)})`);
         continue;
       }
-      if (r) {
-        if (r.clockIn) {
-          hadir++;
-          if (r.status === 'LATE' && r.lateMinutes > 0) lateList.push({ name, minutes: r.lateMinutes });
-          if (!r.clockOut && kind === 'evening') notOutList.push(`${name} (masuk ${fmtWibTime(r.clockIn)})`);
+
+      const empTaps = tapsByEmp.get(e.id) || [];
+      let tapIn = null;
+      let tapOut = null;
+      if (empTaps.length > 0) {
+        const expIn = empTaps.find((t) => t.type === 'CLOCK_IN');
+        tapIn = expIn || empTaps[0];
+        const expOut = [...empTaps].reverse().find((t) => t.type === 'CLOCK_OUT');
+        if (expOut) {
+          tapOut = expOut;
         } else {
-          notInList.push(name);
+          const firstOutWin = empTaps.find((t) => t.type === 'PUNCH' && t.min >= checkOutStartMin);
+          if (firstOutWin) tapOut = firstOutWin;
         }
+      }
+
+      const clockInIso = r?.clockIn || tapIn?.iso || null;
+      const clockOutIso = r?.clockOut || tapOut?.iso || null;
+
+      if (clockInIso) {
+        hadir++;
+        let lateMin = 0;
+        if (r?.clockIn && r.status === 'LATE' && r.lateMinutes > 0) {
+          lateMin = r.lateMinutes;
+        } else if (tapIn) {
+          const diff = tapIn.min - startMin;
+          if (diff > lateTol) lateMin = diff;
+        }
+        if (lateMin > 0) lateList.push({ name, minutes: lateMin });
+        if (!clockOutIso && kind === 'evening') notOutList.push(`${name} (masuk ${fmtWibTime(clockInIso)})`);
       } else {
-        const tap = firstTapByEmp.get(e.id);
-        if (tap) {
-          hadir++;
-          const diff = tap.min - startMin;
-          if (diff > lateTol) lateList.push({ name, minutes: diff });
-          if (kind === 'evening') notOutList.push(`${name} (masuk ${fmtWibTime(tap.iso)})`);
-        } else {
-          notInList.push(name);
-        }
+        notInList.push(name);
       }
     }
 
@@ -781,12 +812,13 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Format tanggal tidak valid (gunakan YYYY-MM-DD).');
   if (date > today) throw new Error(`Tanggal ${date} belum berjalan — tidak dapat diverifikasi.`);
 
+  const dayStartUtcIso = new Date(Date.parse(`${date}T00:00:00+07:00`)).toISOString();
   const [settings, schHol, empSnap, recSnap, logSnap, leaveSnap] = await Promise.all([
     getCachedMainSettings(fsDb),
     getCachedScheduleAndHolidays(fsDb),
     fsDb.collection('employees').get(),
     fsDb.collection('attendance_records').where('date', '==', date).get(),
-    fsDb.collection('attendance_logs').where('timestamp', '>=', `${date}T00:00:00+07:00`).get(),
+    fsDb.collection('attendance_logs').where('timestamp', '>=', dayStartUtcIso).get(),
     fsDb.collection('leave_requests').where('endDate', '>=', date).get(),
   ]);
 
@@ -881,11 +913,9 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
       const explicitOut = [...empLogs].reverse().find((t) => t.type === 'CLOCK_OUT');
       if (explicitOut) {
         clockOut = explicitOut.timestamp;
-      } else if (empLogs.length >= 2) {
-        const last = empLogs[empLogs.length - 1];
-        if (last.min >= checkOutStartMin || Date.parse(last.timestamp) - Date.parse(clockIn) >= 5 * 60_000) {
-          clockOut = last.timestamp;
-        }
+      } else {
+        const firstOutWin = empLogs.find((t) => t.type === 'PUNCH' && t.min >= checkOutStartMin);
+        if (firstOutWin) clockOut = firstOutWin.timestamp;
       }
     }
 
@@ -1180,14 +1210,22 @@ function startTelegramBotListener(fsDb) {
 
   const sendEmployeeAttendanceStatus = async (chatId, emp) => {
     const { date, hhmm } = getWibNow();
-    const [settings, recSnap, logSnap, leaveSnap] = await Promise.all([
+    const dayStartUtcIso = new Date(Date.parse(`${date}T00:00:00+07:00`)).toISOString();
+    const [settings, schHol, recSnap, logSnap, leaveSnap] = await Promise.all([
       getCachedMainSettings(fsDb),
+      getCachedScheduleAndHolidays(fsDb),
       fsDb.collection('attendance_records').where('employeeId', '==', emp.id).get().catch(() => null),
-      fsDb.collection('attendance_logs').where('timestamp', '>=', `${date}T00:00:00+07:00`).get().catch(() => null),
+      fsDb.collection('attendance_logs').where('timestamp', '>=', dayStartUtcIso).get().catch(() => null),
       fsDb.collection('leave_requests').where('employeeId', '==', emp.id).get().catch(() => null),
     ]);
 
     const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
+    const { schedule } = schHol;
+    const [sh, sm] = String(schedule.startTime || '09:00').split(':').map(Number);
+    const [eh, em] = String(schedule.endTime || '21:00').split(':').map(Number);
+    const checkOutStartMin = schedule.sessions?.checkOutStart
+      ? hhmmToMin(schedule.sessions.checkOutStart)
+      : Math.max((sh || 9) * 60 + (sm || 0) + 60, (eh || 21) * 60 + (em || 0) - 15);
     const rec = recSnap ? recSnap.docs.map((d) => d.data()).find((r) => r.date === date) || null : null;
     const lv = leaveSnap
       ? leaveSnap.docs
@@ -1195,11 +1233,13 @@ function startTelegramBotListener(fsDb) {
           .find((l) => l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date) || null
       : null;
 
+    const empPin = normPin(emp.fingerprintId || '');
     const todayTaps = logSnap
       ? logSnap.docs
           .map((d) => d.data())
           .filter((l) => {
-            if (l.employeeId !== emp.id) return false;
+            const matchEmp = l.employeeId === emp.id || (!l.employeeId && empPin && normPin(l.fingerprintId) === empPin);
+            if (!matchEmp) return false;
             const ms = Date.parse(l.timestamp);
             if (Number.isNaN(ms)) return false;
             const w = new Date(ms + 7 * 3600_000);
@@ -1218,11 +1258,13 @@ function startTelegramBotListener(fsDb) {
       const explicitOut = [...todayTaps].reverse().find((t) => t.type === 'CLOCK_OUT');
       if (explicitOut) {
         clockOut = explicitOut.timestamp;
-      } else if (todayTaps.length >= 2 && clockIn) {
-        const lastTap = todayTaps[todayTaps.length - 1];
-        if (Date.parse(lastTap.timestamp) - Date.parse(clockIn) >= 5 * 60_000) {
-          clockOut = lastTap.timestamp;
-        }
+      } else {
+        const firstOutWin = todayTaps.find((t) => {
+          if (t.type !== 'PUNCH') return false;
+          const w = new Date(Date.parse(t.timestamp) + 7 * 3600_000);
+          return w.getUTCHours() * 60 + w.getUTCMinutes() >= checkOutStartMin;
+        });
+        if (firstOutWin) clockOut = firstOutWin.timestamp;
       }
     }
 
@@ -2107,15 +2149,6 @@ async function notifyNewTaps(fsDb, insertedLogs, empInfoById) {
           `📅 ${escHtml(dateLabel)}`,
           `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
           `📄 No. Lembur: <b>${escHtml(matchedOt.requestNo)}</b>`,
-        ].join('\n');
-      } else if (l.type === 'OT_START' || l.type === 'OT_END') {
-        const isStart = l.type === 'OT_START';
-        msg = [
-          `🌙 <b>${isStart ? 'Absen Mulai Lembur Tercatat' : 'Absen Selesai Lembur Tercatat'}</b>`,
-          '',
-          `Halo <b>${escHtml(name)}</b>, ${isStart ? 'absen mulai lembur' : 'absen selesai lembur'} Anda sudah tercatat.`,
-          `📅 ${escHtml(dateLabel)}`,
-          `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
         ].join('\n');
       } else {
         const isOut = l.type === 'CLOCK_OUT' || (l.type !== 'CLOCK_IN' && tapMin >= checkOutStartMin);

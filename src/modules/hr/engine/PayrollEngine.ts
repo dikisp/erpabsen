@@ -16,7 +16,7 @@ import type {
   WorkSchedule,
 } from '../types';
 import { addDays, formatDuration, saturdayOf, toWib, weekDates, wibToIso } from './dateUtils';
-import { getDayType, holidayMap, STATUS_META } from './AttendanceEngine';
+import { getDayType, holidayMap, netWorkMinutes, STATUS_META } from './AttendanceEngine';
 import { calculateOvertime, payableMinutes } from './OvertimeEngine';
 import { leaveDef } from '../constants';
 
@@ -152,14 +152,34 @@ export function calculatePayroll(input: PayrollInput): PayrollCalculation {
       }
       switch (r.status) {
         case 'PRESENT':
-        case 'LATE':
+        case 'LATE': {
           presentDays++;
           if (r.status === 'LATE') {
             lateCount++;
             lateMinutes += r.lateMinutes;
           }
-          days.push(mk(r.status, STATUS_META[r.status].label + (r.lateMinutes ? ` (${r.lateMinutes} mnt)` : ''), 1));
+          const schedMin = netWorkMinutes(schedule);
+          const isPartialDay =
+            Boolean(r.clockIn && r.clockOut) &&
+            schedMin > 0 &&
+            (r.earlyLeaveMinutes > 15 || leave?.type === 'SAKIT');
+          if (isPartialDay) {
+            const frac = Math.min(1, Math.max(0, r.workedMinutes / schedMin));
+            const hrs = Number((r.workedMinutes / 60).toFixed(1));
+            const schedHrs = Number((schedMin / 60).toFixed(1));
+            days.push(
+              mk(
+                r.status,
+                `${STATUS_META[r.status].label} (${hrs} jam)`,
+                frac,
+                `Proporsional jam kerja: ${hrs}/${schedHrs} jam (${Math.round(frac * 100)}%)`,
+              ),
+            );
+          } else {
+            days.push(mk(r.status, STATUS_META[r.status].label + (r.lateMinutes ? ` (${r.lateMinutes} mnt)` : ''), 1));
+          }
           break;
+        }
         case 'INCOMPLETE':
           presentDays++;
           days.push(mk('INCOMPLETE', 'Absensi tidak lengkap', 1, 'Dibayar penuh — mohon verifikasi koreksi'));

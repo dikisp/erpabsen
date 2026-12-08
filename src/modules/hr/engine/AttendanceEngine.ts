@@ -146,6 +146,7 @@ export interface DeriveInput {
   logs: AttendanceLog[]; // log milik karyawan & tanggal bisnis ini
   corrections: AttendanceCorrection[]; // koreksi APPROVED untuk tanggal ini
   leave?: LeaveRequest | null; // izin/cuti APPROVED yang mencakup tanggal ini
+  hasApprovedOvertime?: boolean; // false → tap OT_START/OT_END tanpa pengajuan lembur disetujui tidak dicatat sebagai lembur
   schedule: WorkSchedule;
   settings: HrSettings;
   holidays: Map<string, string>;
@@ -162,8 +163,9 @@ export function deriveDay(i: DeriveInput): AttendanceRecord {
   const last = (t: ConcreteType) => [...punches].reverse().find((p) => p.type === t)?.timestamp ?? null;
   let clockIn = first('CLOCK_IN');
   let clockOut = last('CLOCK_OUT');
-  let otStart = first('OT_START');
-  let otEnd = last('OT_END');
+  const allowOtFromTaps = i.hasApprovedOvertime ?? true;
+  let otStart = allowOtFromTaps ? first('OT_START') : null;
+  let otEnd = allowOtFromTaps ? last('OT_END') : null;
 
   // Koreksi yang disetujui menimpa hasil turunan (raw log tidak diubah)
   const corrIds: string[] = [];

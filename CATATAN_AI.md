@@ -8,7 +8,7 @@
   - Frontend (`X100CAdapter.ts`, `DeviceConnectionService.ts`, `DevicesPage.tsx`): mendukung tarik log, cek status koneksi, sinkronisasi karyawan 2 arah + auto-import pengguna baru mesin menjadi karyawan ERP, riwayat sinkronisasi, dan input Token Bridge di memori sesi.
 - `AttendanceEngine.ts`: tap sebelum jam masuk jadwal (`09:00`) tetap dihitung hadir (`PRESENT`), durasi kerja dihitung mulai `09:00`.
 - **Backup Desain Lama (Kata kunci: `Kembalikan desain`)**: salinan desain sebelum redesign tersimpan di `.design-backup/` (`src/index.css`, `src/components/ui.tsx`, `src/app/Shell.tsx`, `src/app/LoginPage.tsx`). Jika user mengetik **"Kembalikan desain"**, salin balik semua file dari `.design-backup/` ke `src/` lalu jalankan `tsc --noEmit` & `vite build`.
-- Verifikasi terakhir: `tsc --noEmit` lulus, `vite build` lulus (`dist/index.html` 2,115.04 kB), `node --check bridge/x100c/server.mjs` lulus, `node scripts/smoke.mjs` lulus (66 engine + 53 smoke).
+- Verifikasi terakhir: `tsc --noEmit` lulus, `vite build` lulus (`dist/index.html` 2,127.95 kB), `node --check bridge/x100c/server.mjs` lulus, `node scripts/smoke.mjs` lulus (68 engine + 53 smoke).
 
 ## Langkah berikutnya
 - Upload `bridge/x100c/server.mjs` ke VPS (`scp bridge\x100c\server.mjs root@100.82.57.127:/opt/x100c-bridge`) dan `pm2 restart x100c-bridge` agar perbaikan kuota Firestore (`knownTapKeys` + cache), aturan 1 Chat ID, format laporan baru, dan menu `/cekabsen` langsung aktif.
@@ -17,6 +17,49 @@
 - Tawarkan perbaikan bug normalisasi ID fingerprint berawalan nol di `processRange` & `employeeService` (temuan log `04:03`); tunggu persetujuan user.
 
 ## Log (terbaru di atas)
+
+### 2026-12-08 12:51 (UTC+7), Antigravity
+- Permintaan: minta perintah `git push`.
+- Dikerjakan: memeriksa `git status` (`main`, 6 file termodifikasi: `CATATAN_AI.md`, `bridge/x100c/server.mjs`, `scripts/engine-entry.ts`, `src/modules/hr/engine/AttendanceEngine.ts`, `src/modules/hr/engine/PayrollEngine.ts`, `src/modules/hr/services/attendanceService.ts`) dan memberikan perintah `git add`, `git commit`, dan `git push origin main`.
+
+### 2026-12-08 12:31 (UTC+7), Antigravity
+- Permintaan: ketika ada karyawan sakit tengah jalan (pulang awal), payroll gaji dihitung proporsional berdasarkan jam kerja (upah harian dibagi jam kerja penuh).
+- Dikerjakan:
+  - `src/modules/hr/engine/PayrollEngine.ts`: pada `PRESENT`/`LATE`, jika karyawan pulang lebih awal > 15 menit dari jam pulang (`r.earlyLeaveMinutes > 15`) atau memiliki izin `SAKIT` pada hari hadir tersebut (`r.clockIn && r.clockOut`), `paidFraction` dihitung proporsional `workedMinutes / netWorkMinutes(schedule)` (maks 1), dengan keterangan proporsional jam kerja. Pulang normal dalam toleransi ≤ 15 menit tetap dibayar 100%.
+  - `scripts/engine-entry.ts`: menambahkan unit test kasus sakit tengah jalan (6/12 jam → 0,5 hari).
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` dan `node scripts/smoke.mjs` lulus (68 engine + 53 smoke).
+
+### 2026-12-08 12:26 (UTC+7), Antigravity
+- Permintaan: ketidaksesuaian Telegram vs Website saat tap sebelum jam pulang (Telegram sudah tercatat pulang, Website belum).
+- Dikerjakan: menyamakan logika tap pulang di `bridge/x100c/server.mjs` (`buildDailyTelegramReport`, `verifyAttendanceDateFromTelegram`, dan `sendEmployeeAttendanceStatus` `/cekabsen`) dengan `AttendanceEngine.ts` — menghapus syarat `>= 5 menit setelah masuk` dan hanya menganggap tap `PUNCH` sebagai `clockOut` jika sudah masuk sesi pulang (`>= checkOutStartMin`).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 12:20 (UTC+7), Antigravity
+- Permintaan: pastikan ulang seluruh kodingan & aturan agar data otomatis terupdate ke website dan Telegram tanpa harus website selalu terbuka.
+- Dikerjakan: mengaudit `bridge/x100c/server.mjs`, `AttendancePage.tsx`, `DashboardPage.tsx`, dan `OvertimePage.tsx`, lalu menyamakan query `dayStartUtcIso` (`00:00 WIB` dalam UTC ISO) dan fallback `fingerprintId` di `sendEmployeeAttendanceStatus` (`/cekabsen`) serta `verifyAttendanceDateFromTelegram` (`/verifikasi`).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 12:11 (UTC+7), Antigravity
+- Permintaan: laporan di Telegram tidak akurat/tidak terupdate kecuali website dibuka dulu.
+- Dikerjakan: menemukan bug di `buildDailyTelegramReport` (`bridge/x100c/server.mjs`):
+  1) Saat `attendance_records` untuk hari ini sudah pernah dibuat oleh web dengan `clockIn: null` atau `clockOut: null`, kode sebelumnya tidak memeriksa tap mentah terbaru di `attendance_logs`.
+  2) Query `attendance_logs` sebelumnya memakai `${date}T00:00:00+07:00` (bisa melewatkan timestamp `.000Z` pada dini hari WIB) dan belum memetakan `fingerprintId` bila `employeeId` null, serta hanya mengambil tap masuk pertama tanpa tap pulang.
+  - Memperbaiki `buildDailyTelegramReport` agar selalu menggabungkan `attendance_records` dengan `attendance_logs` terbaru (masuk & pulang) sehingga laporan Telegram langsung akurat tanpa perlu membuka website.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 12:04 (UTC+7), Antigravity
+- Permintaan: tambahkan tanggal dan waktu pada log PM2 bridge.
+- Dikerjakan: menambahkan prefix timestamp WIB otomatis (`[YYYY-MM-DD HH:MM:SS WIB]`) pada `console.log`, `console.warn`, dan `console.error` di `bridge/x100c/server.mjs`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 02:45 (UTC+7), Antigravity
+- Permintaan: aturan lembur — jika tidak mengajukan lembur dulu, tap melebihi jam kerja tidak boleh dicatat sebagai lembur.
+- Dikerjakan:
+  - `src/modules/hr/engine/AttendanceEngine.ts`: menambahkan `hasApprovedOvertime?: boolean` pada `DeriveInput`; jika `false`, tap `OT_START`/`OT_END` tidak dicatat ke `otStart`/`otEnd`/`otMinutes` pada rekap absensi (`deriveDay`).
+  - `src/modules/hr/services/attendanceService.ts`: di `processRange`, mengirim `hasApprovedOvertime` berdasarkan keberadaan `overtime_requests` berstatus `APPROVED` pada karyawan & tanggal terkait.
+  - `bridge/x100c/server.mjs`: di `notifyNewTaps`, menghapus fallback notifikasi `🌙 Absen Lembur` untuk `l.type === 'OT_START' | 'OT_END'` yang tidak cocok dengan pengajuan lembur `APPROVED` (`matchedOt`), sehingga hanya pengajuan lembur yang sudah disetujui yang memicu notifikasi lembur.
+  - `scripts/engine-entry.ts`: menambahkan unit test verifikasi `hasApprovedOvertime: false`.
+- Verifikasi: `node --check bridge/x100c/server.mjs`, `node ./node_modules/typescript/bin/tsc --noEmit`, dan `node scripts/smoke.mjs` lulus (67 engine + 53 smoke).
 
 ### 2026-12-08 00:58 (UTC+7), Antigravity
 - Permintaan: tambahkan icon website (favicon) berbentuk logo fingerprint.

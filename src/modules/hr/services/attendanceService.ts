@@ -115,6 +115,7 @@ export async function processRange(actor: HrUser, start: string, end: string, op
         logs: byKey.get(`${emp.id}|${date}`) ?? [],
         corrections: corrections.filter((c) => c.employeeId === emp.id && c.date === date && c.status === 'APPROVED'),
         leave: leaves.find((l) => l.employeeId === emp.id && l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date) ?? null,
+        hasApprovedOvertime: overtimes.some((o) => o.employeeId === emp.id && o.date === date && o.status === 'APPROVED'),
         schedule: cfg.schedule,
         settings: cfg.settings,
         holidays,

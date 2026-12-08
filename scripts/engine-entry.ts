@@ -31,6 +31,8 @@ const sunday = '2026-01-04';
 ok(getDayType(sunday, SCH, hol) === 'WEEKLY_REST', 'Minggu = hari istirahat mingguan');
 const midnight = deriveDay({ employee: emp, date: MON, logs: [log('CLOCK_IN', MON, '09:00'), log('CLOCK_OUT', MON, '21:00'), log('OT_START', MON, '21:05'), { ...log('OT_END', MON, '00:30'), timestamp: wibToIso('2026-01-06', '00:30') }], corrections: [], schedule: SCH, settings: S, holidays: hol, nowIso: NOW });
 ok(midnight.otMinutes === 205, 'OT melewati tengah malam dihitung 205 menit (21:05–00:30)');
+const noOtReq = deriveDay({ employee: emp, date: MON, logs: [log('CLOCK_IN', MON, '09:00'), log('CLOCK_OUT', MON, '21:00'), log('OT_START', MON, '21:05'), log('OT_END', MON, '23:00')], corrections: [], hasApprovedOvertime: false, schedule: SCH, settings: S, holidays: hol, nowIso: NOW });
+ok(noOtReq.otMinutes === 0 && noOtReq.otStart === null && noOtReq.otEnd === null, 'tanpa pengajuan lembur disetujui → tap OT tidak dicatat sebagai lembur');
 const generic = deriveDay({ employee: emp, date: MON, logs: [log('PUNCH', MON, '08:55', 'p1'), log('PUNCH', MON, '21:03', 'p2')], corrections: [], schedule: SCH, settings: S, holidays: hol, nowIso: NOW });
 ok(!!generic.clockIn && !!generic.clockOut, 'punch generik (tanpa jenis) diinferensi: sesi masuk=masuk, sesi pulang=pulang');
 // Pengujian wajib aturan baru (Kasus 1–6)
@@ -108,6 +110,8 @@ ok(absentWeek.records[0].paidDays === 5 && absentWeek.records[0].absentDays === 
 const leaveRec = { id: 'L1', employeeId: 'E1', status: 'APPROVED', type: 'SAKIT', subType: 'SAKIT_SURAT_DOKTER', startDate: week[3], endDate: week[3], paidByDate: { [week[3]]: 75 }, payBasis: 'tier' };
 const sick = calculatePayroll(base({ leaves: [leaveRec], records: week.map((d, i) => (i === 3 ? { ...R(d, 'SICK'), clockIn: null, clockOut: null } : R(d))) }));
 ok(sick.records[0].paidDays === 5.75 && sick.records[0].basePay === 575000, 'sakit 75% → 5,75 hari = 575.000 (hak upah parsial)');
+const sickMidShift = calculatePayroll(base({ records: week.map((d, i) => (i === 2 ? { ...R(d, 'PRESENT'), clockOut: wibToIso(d, '15:00'), workedMinutes: 360, earlyLeaveMinutes: 360 } : R(d))) }));
+ok(sickMidShift.records[0].paidDays === 5.5 && sickMidShift.records[0].basePay === 550000, 'sakit tengah jalan (6/12 jam) → dihitung proporsional jam kerja 0,5 hari = 550.000');
 const lateMonday = calculatePayroll(base({ settings: { ...S, latePenalty: { enabled: true, mode: 'PER_MINUTE', amount: 1000, basis: 'PP Pasal 5' } }, records: week.map((d, i) => (i === 0 ? { ...R(d, 'LATE'), lateMinutes: 20 } : R(d))) }));
 ok(lateMonday.records[0].deductions === 20000 && lateMonday.records[0].net === 580000, 'denda telat (bila diaktifkan & berdasar aturan) = 20 mnt × 1.000 = 20.000');
 const ot = (over: any) => ({ id: 'O1', requestNo: 'OT-1', employeeId: 'E1', date: week[1], plannedMinutes: 120, status: 'APPROVED', verification: 'VERIFIED', verifiedMinutes: 120, payrollRunId: null, ...over });
