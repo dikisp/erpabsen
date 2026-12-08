@@ -311,6 +311,113 @@ async function deleteUserOnX100C(uid) {
   });
 }
 
+const ADMS_CACHE_PATH = path.join(dir, 'adms-cache.json');
+const admsState = {
+  sn: '',
+  lastSeenAt: null,
+  cmdCounter: 1,
+  cmdQueue: [],
+  usersByPin: new Map(),
+};
+let admsCacheLoaded = false;
+
+function loadAdmsCache() {
+  if (admsCacheLoaded) return;
+  admsCacheLoaded = true;
+  try {
+    if (!fs.existsSync(ADMS_CACHE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(ADMS_CACHE_PATH, 'utf8'));
+    if (raw?.sn) admsState.sn = String(raw.sn);
+    if (raw?.lastSeenAt) admsState.lastSeenAt = String(raw.lastSeenAt);
+    if (Number.isInteger(raw?.cmdCounter)) admsState.cmdCounter = raw.cmdCounter;
+    if (Array.isArray(raw?.cmdQueue)) admsState.cmdQueue = raw.cmdQueue.slice(-200);
+    if (Array.isArray(raw?.users)) {
+      for (const u of raw.users) {
+        if (u?.pin) admsState.usersByPin.set(String(u.pin), u);
+      }
+    }
+  } catch {
+    // Abaikan cache rusak
+  }
+}
+
+function saveAdmsCache() {
+  try {
+    fs.writeFileSync(
+      ADMS_CACHE_PATH,
+      JSON.stringify({
+        sn: admsState.sn,
+        lastSeenAt: admsState.lastSeenAt,
+        cmdCounter: admsState.cmdCounter,
+        cmdQueue: admsState.cmdQueue.slice(-200),
+        users: [...admsState.usersByPin.values()],
+      }),
+    );
+  } catch {
+    // Abaikan error tulis disk
+  }
+}
+
+function isAdmsOnlyMode() {
+  return Number(process.env.AUTO_SYNC_SECONDS ?? 30) <= 0;
+}
+
+function enqueueAdmsCmd(cmd) {
+  loadAdmsCache();
+  if (!admsState.cmdQueue.some((q) => q.cmd === cmd)) {
+    admsState.cmdQueue.push({ id: ++admsState.cmdCounter, cmd, createdAt: Date.now() });
+    saveAdmsCache();
+  }
+}
+
+function parseAdmsOperLog(rawText) {
+  loadAdmsCache();
+  let updated = 0;
+  for (const line of String(rawText || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    if (t.startsWith('USER ') || t.startsWith('USERINFO ')) {
+      const payload = t.replace(/^(USERINFO|USER)\s+/, '');
+      const kv = {};
+      for (const part of payload.split('\t')) {
+        const eq = part.indexOf('=');
+        if (eq > 0) kv[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+      }
+      const pin = String(kv.PIN || kv.Pin || '').trim();
+      if (!pin) continue;
+      const uid = Number(kv.UID || pin) || 0;
+      const name = String(kv.Name || '').replace(/\0/g, '').trim();
+      const role = Number(kv.Pri || 0) || 0;
+      const cardno = String(kv.Card || '').replace(/\0/g, '').trim();
+      admsState.usersByPin.set(pin, { uid, pin, name, role, cardno });
+      updated++;
+    }
+  }
+  if (updated > 0) saveAdmsCache();
+  return updated;
+}
+
+function buildAdmsDeviceInfo() {
+  loadAdmsCache();
+  return {
+    mode: 'ADMS',
+    device: 'Solution X100C (ADMS)',
+    serialNumber: admsState.sn || null,
+    firmware: null,
+    userCounts: admsState.usersByPin.size,
+    logCounts: knownTapKeys.size,
+    logCapacity: null,
+    time: admsState.lastSeenAt,
+    supports: {
+      attendancePull: true,
+      userPull: true,
+      userPush: true,
+      userDelete: true,
+      remoteEnroll: false,
+    },
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     corsHeaders(res);
@@ -325,14 +432,19 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, target: `${X100C_IP}:${X100C_PORT}` });
   }
 
-  // ZKTeco / Solution X100-C ADMS Push SDK endpoints (mesin tidak mengirim Bearer header)
+// ZKTeco / Solution X100-C ADMS Push SDK endpoints (mesin tidak mengirim Bearer header)
   if (url.pathname === '/iclock/cdata') {
+    loadAdmsCache();
     const sn = url.searchParams.get('SN') || 'X100C';
+    admsState.sn = sn;
+    admsState.lastSeenAt = new Date().toISOString();
     if (req.method === 'GET') {
+      if (admsState.usersByPin.size === 0) enqueueAdmsCmd('DATA QUERY USERINFO');
+      else saveAdmsCache();
       const handshake = [
         `GET OPTION FROM: ${sn}`,
         'ATTLOGStamp=None',
-        'OPERLOGStamp=9999',
+        'OPERLOGStamp=0',
         'ATTPHOTOStamp=None',
         'ErrorDelay=30',
         'Delay=5',
@@ -356,8 +468,15 @@ const server = http.createServer(async (req, res) => {
             const stats = await ingestLogsToFirestore(fsDb, deviceId, parsed, `ADMS ${sn}`);
             console.log(`[ADMS] SN=${sn}: ${parsed.length} diterima, +${stats.inserted} baru, ${stats.duplicates} duplikat`);
           }
+          saveAdmsCache();
           return sendText(res, 200, `OK: ${parsed.length}\n`);
         }
+        if (table === 'OPERLOG' || table === 'USERINFO') {
+          const count = parseAdmsOperLog(rawBody);
+          if (count > 0) console.log(`[ADMS] SN=${sn}: ${count} data pengguna disinkronkan via ${table}`);
+          return sendText(res, 200, `OK: ${count}\n`);
+        }
+        saveAdmsCache();
         return sendText(res, 200, 'OK\n');
       } catch (err) {
         console.error('[ADMS] Error proses cdata:', formatErr(err));
@@ -366,8 +485,29 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (url.pathname === '/iclock/getrequest' || url.pathname === '/iclock/devicecmd') {
-    if (req.method === 'POST') await readTextBody(req).catch(() => '');
+  if (url.pathname === '/iclock/getrequest') {
+    loadAdmsCache();
+    const sn = url.searchParams.get('SN') || admsState.sn || 'X100C';
+    admsState.sn = sn;
+    admsState.lastSeenAt = new Date().toISOString();
+    if (admsState.cmdQueue.length > 0) {
+      const batch = admsState.cmdQueue.splice(0, 5);
+      saveAdmsCache();
+      const payload = batch.map((c) => `C:${c.id}:${c.cmd}`).join('\n');
+      console.log(`[ADMS] Mengirim ${batch.length} perintah ke ${sn}: ${batch.map((c) => c.cmd.split('\t')[0]).join(', ')}`);
+      return sendText(res, 200, `${payload}\n`);
+    }
+    saveAdmsCache();
+    return sendText(res, 200, 'OK\n');
+  }
+
+  if (url.pathname === '/iclock/devicecmd') {
+    loadAdmsCache();
+    const sn = url.searchParams.get('SN') || admsState.sn || 'X100C';
+    admsState.lastSeenAt = new Date().toISOString();
+    const body = req.method === 'POST' ? await readTextBody(req).catch(() => '') : '';
+    if (body.trim()) console.log(`[ADMS CMD ACK] SN=${sn}: ${body.trim().replace(/\r?\n/g, ' | ')}`);
+    saveAdmsCache();
     return sendText(res, 200, 'OK\n');
   }
 
@@ -379,19 +519,39 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/device/info' && req.method === 'GET') {
+    if (isAdmsOnlyMode()) {
+      return sendJson(res, 200, { ok: true, ...buildAdmsDeviceInfo() });
+    }
     try {
       const info = await getDeviceInfo();
       return sendJson(res, 200, { ok: true, ...info });
     } catch (err) {
+      loadAdmsCache();
+      if (admsState.lastSeenAt) return sendJson(res, 200, { ok: true, ...buildAdmsDeviceInfo() });
       return sendJson(res, 502, { ok: false, error: `Gagal membaca info Solution X100C: ${formatErr(err)}` });
     }
   }
 
   if (url.pathname === '/users' && req.method === 'GET') {
+    if (isAdmsOnlyMode()) {
+      loadAdmsCache();
+      enqueueAdmsCmd('DATA QUERY USERINFO');
+      const users = [...admsState.usersByPin.values()];
+      return sendJson(res, 200, { ok: true, mode: 'ADMS', count: users.length, users });
+    }
     try {
       const users = await fetchUsersFromX100C();
+      loadAdmsCache();
+      for (const u of users) admsState.usersByPin.set(String(u.pin), u);
+      saveAdmsCache();
       return sendJson(res, 200, { ok: true, count: users.length, users });
     } catch (err) {
+      loadAdmsCache();
+      if (admsState.lastSeenAt) {
+        enqueueAdmsCmd('DATA QUERY USERINFO');
+        const users = [...admsState.usersByPin.values()];
+        return sendJson(res, 200, { ok: true, mode: 'ADMS', count: users.length, users });
+      }
       return sendJson(res, 502, { ok: false, error: `Gagal membaca daftar pengguna X100C: ${formatErr(err)}` });
     }
   }
@@ -399,8 +559,31 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/users' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const user = await upsertUserOnX100C(body);
-      return sendJson(res, 200, { ok: true, user });
+      const cleanPin = String(body.pin ?? '').trim();
+      const cleanName = String(body.name ?? '').trim().slice(0, 24);
+      const role = Number(body.role ?? 0) || 0;
+      const cardno = String(body.cardno ?? '').trim();
+      if (!cleanPin || cleanPin.length > 9) throw new Error('PIN/ID mesin wajib diisi (maks. 9 karakter).');
+      if (!cleanName) throw new Error('Nama pengguna wajib diisi.');
+
+      const enqueueUserAdms = () => {
+        loadAdmsCache();
+        enqueueAdmsCmd(`DATA UPDATE USERINFO PIN=${cleanPin}\tName=${cleanName}\tPri=${role}\tPasswd=\tCard=${cardno || '0'}\tGrp=1\tTZ=0000000100000000`);
+        const user = { uid: Number(cleanPin) || 0, pin: cleanPin, name: cleanName, role, cardno };
+        admsState.usersByPin.set(cleanPin, user);
+        saveAdmsCache();
+        return sendJson(res, 200, { ok: true, mode: 'ADMS', queued: true, user });
+      };
+
+      if (isAdmsOnlyMode()) return enqueueUserAdms();
+      try {
+        const user = await upsertUserOnX100C(body);
+        return sendJson(res, 200, { ok: true, user });
+      } catch (tcpErr) {
+        loadAdmsCache();
+        if (admsState.lastSeenAt) return enqueueUserAdms();
+        throw tcpErr;
+      }
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: `Gagal menyimpan pengguna ke X100C: ${formatErr(err)}` });
     }
@@ -409,8 +592,25 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/users/') && req.method === 'DELETE') {
     try {
       const uid = url.pathname.slice('/users/'.length);
-      const out = await deleteUserOnX100C(uid);
-      return sendJson(res, 200, { ok: true, ...out });
+      const enqueueDeleteAdms = () => {
+        loadAdmsCache();
+        const found = [...admsState.usersByPin.values()].find((u) => String(u.uid) === String(uid) || String(u.pin) === String(uid));
+        const pin = found?.pin || String(uid).trim();
+        enqueueAdmsCmd(`DATA DELETE USERINFO PIN=${pin}`);
+        admsState.usersByPin.delete(pin);
+        saveAdmsCache();
+        return sendJson(res, 200, { ok: true, mode: 'ADMS', queued: true, uid: Number(uid) || uid });
+      };
+
+      if (isAdmsOnlyMode()) return enqueueDeleteAdms();
+      try {
+        const out = await deleteUserOnX100C(uid);
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (tcpErr) {
+        loadAdmsCache();
+        if (admsState.lastSeenAt) return enqueueDeleteAdms();
+        throw tcpErr;
+      }
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: `Gagal menghapus pengguna di X100C: ${formatErr(err)}` });
     }
@@ -437,6 +637,20 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/attendance/logs' && req.method === 'GET') {
+    if (isAdmsOnlyMode()) {
+      loadAdmsCache();
+      enqueueAdmsCmd('DATA QUERY ATTLOG');
+      return sendJson(res, 200, {
+        ok: true,
+        mode: 'ADMS',
+        message: 'Mode ADMS aktif — log absensi dikirim otomatis real-time oleh mesin (perintah sinkronisasi ulang dikirim ke antrean mesin).',
+        device: 'Solution X100C (ADMS)',
+        userCounts: admsState.usersByPin.size,
+        logCounts: knownTapKeys.size,
+        count: 0,
+        data: [],
+      });
+    }
     try {
       const since = url.searchParams.get('since') || undefined;
       const { logs, info } = await fetchFromX100C(since);
@@ -2055,11 +2269,19 @@ function startTelegramBotListener(fsDb) {
     if (cmd === '/status') {
       const { date, hhmm } = getWibNow();
       let deviceLine = '';
-      try {
-        const info = await getDeviceInfo();
-        deviceLine = `✅ Mesin X100-C terhubung (${X100C_IP}:${X100C_PORT}) · ${info.userCount} user, ${info.logCount} log.`;
-      } catch (err) {
-        deviceLine = `⚠️ Mesin X100-C (${X100C_IP}:${X100C_PORT}) gagal dijangkau: ${formatErr(err)}`;
+      if (isAdmsOnlyMode()) {
+        loadAdmsCache();
+        const lastWib = admsState.lastSeenAt ? `${fmtWibTime(admsState.lastSeenAt)} WIB` : 'belum ada kontak';
+        deviceLine = admsState.lastSeenAt
+          ? `✅ Mesin X100-C aktif via ADMS (${admsState.sn || 'X100C'}) · kontak terakhir ${lastWib} · ${admsState.usersByPin.size} user, antrean perintah: ${admsState.cmdQueue.length}.`
+          : '⏳ Mode ADMS aktif — menunggu mesin X100-C menghubungi VPS.';
+      } else {
+        try {
+          const info = await getDeviceInfo();
+          deviceLine = `✅ Mesin X100-C terhubung (${X100C_IP}:${X100C_PORT}) · ${info.userCount} user, ${info.logCount} log.`;
+        } catch (err) {
+          deviceLine = `⚠️ Mesin X100-C (${X100C_IP}:${X100C_PORT}) gagal dijangkau: ${formatErr(err)}`;
+        }
       }
       await sendTelegramMessage(
         `🖥️ Status Bridge VPS: Online\n🕒 Waktu server (WIB): ${date} ${hhmm}\n${deviceLine}`,

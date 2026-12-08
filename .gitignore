@@ -9,6 +9,7 @@ functions/lib/
 .firebase/
 *.tsbuildinfo
 **/.sync-cache.json
+**/adms-cache.json
 
 # Environment & Secrets (JANGAN PERNAH DI-COMMIT)
 .env

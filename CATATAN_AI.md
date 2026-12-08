@@ -4,7 +4,7 @@
 - Proyek: HOMYPACK ERP, modul HR & Payroll. Peta kode ada di `graph.md` dan `graphify-out/` (`894` node, `3.629` edge, `36` komunitas).
 - Firebase berjalan di paket **Spark** (gratis, tanpa Cloud Functions: `VITE_HR_USE_FUNCTIONS=false` di `.env`, `firestore.rules` mendukung write payroll dari klien dengan RBAC). Unggah gambar otomatis dikonversi ke **Base64** (`uploadService.ts`).
 - Integrasi **Solution X100-C** aktif 24/7:
-  - Bridge (`bridge/x100c/server.mjs`) berjalan di VPS via PM2 + Tailscale (`192.168.18.201:4370`) + Tailscale Funnel HTTPS, dengan **AutoSync tiap 30 detik langsung ke Firestore** (`attendance_logs`).
+  - Bridge (`bridge/x100c/server.mjs`) berjalan di VPS via PM2 dengan **ADMS Push real-time** (`SN=BWXP193960027` → `103.190.0.122:24483` → `:8787`, `AUTO_SYNC_SECONDS=0` tanpa tergantung Tailscale maupun laptop menyala), langsung menyimpan ke Firestore (`attendance_logs`) dengan cache `.sync-cache.json`.
   - Frontend (`X100CAdapter.ts`, `DeviceConnectionService.ts`, `DevicesPage.tsx`): mendukung tarik log, cek status koneksi, sinkronisasi karyawan 2 arah + auto-import pengguna baru mesin menjadi karyawan ERP, riwayat sinkronisasi, dan input Token Bridge di memori sesi.
 - `AttendanceEngine.ts`: tap sebelum jam masuk jadwal (`09:00`) tetap dihitung hadir (`PRESENT`), durasi kerja dihitung mulai `09:00`.
 - **Backup Desain Lama (Kata kunci: `Kembalikan desain`)**: salinan desain sebelum redesign tersimpan di `.design-backup/` (`src/index.css`, `src/components/ui.tsx`, `src/app/Shell.tsx`, `src/app/LoginPage.tsx`). Jika user mengetik **"Kembalikan desain"**, salin balik semua file dari `.design-backup/` ke `src/` lalu jalankan `tsc --noEmit` & `vite build`.
@@ -17,6 +17,39 @@
 - Tawarkan perbaikan bug normalisasi ID fingerprint berawalan nol di `processRange` & `employeeService` (temuan log `04:03`); tunggu persetujuan user.
 
 ## Log (terbaru di atas)
+
+### 2026-12-08 13:51 (UTC+7), Antigravity
+- Permintaan: bantu perintah `git push`.
+- Dikerjakan: memeriksa `git status` (`main`, 3 file berubah: `.gitignore`, `CATATAN_AI.md`, `bridge/x100c/server.mjs`) dan memberikan perintah `git add`, `git commit`, dan `git push origin main`.
+
+### 2026-12-08 13:45 (UTC+7), Antigravity
+- Permintaan: uji tarik & upload daftar pengguna mesin X100-C lewat ADMS tanpa Tailscale.
+- Dikerjakan: memverifikasi `POST /users` (PIN uji `999`) dan `GET /users` via `http://103.190.0.122:24483` berhasil menyinkronkan 16 user dari mesin X100-C dalam mode ADMS 2-arah tanpa Tailscale.
+
+### 2026-12-08 13:40 (UTC+7), Antigravity
+- Permintaan: user mengaktifkan Port Forwarding SSH `:47235 (public) -> :22 (VPS)` di panel VPS-162.
+- Dikerjakan: memberikan perintah `scp -P 47235` dan `ssh -p 47235` ke `root@103.190.0.122` agar upload dan remote VPS berjalan tanpa Tailscale.
+
+### 2026-12-08 13:32 (UTC+7), Antigravity
+- Permintaan: `/status` Telegram tidak membalas; error log menunjukkan `isAdmsOnlyMode is not defined`.
+- Dikerjakan: memindahkan `ADMS_CACHE_PATH`, `admsState`, `isAdmsOnlyMode`, dan helper ADMS dari dalam `http.createServer` ke scope modul atas di `bridge/x100c/server.mjs` agar dapat diakses oleh `startTelegramBotListener` (`/status`).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 13:25 (UTC+7), Antigravity
+- Permintaan: dukung tarik data karyawan, kirim/ubah/hapus karyawan ke mesin X100-C, dan cek status lewat ADMS tanpa tergantung Tailscale.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan antrean perintah ADMS 2-arah (`admsState` + persistensi `adms-cache.json`), parser `OPERLOG`/`USERINFO` (`parseAdmsOperLog`), pengiriman perintah pada `GET /iclock/getrequest` (`DATA QUERY USERINFO`, `DATA UPDATE USERINFO`, `DATA DELETE USERINFO`, `DATA QUERY ATTLOG`) dan pencatatan `POST /iclock/devicecmd`.
+  - Menambahkan mode/fallback ADMS pada endpoint `/device/info`, `GET/POST/DELETE /users`, `/attendance/logs`, serta perintah Telegram `/status` saat `AUTO_SYNC_SECONDS=0`.
+  - `.gitignore`: menambahkan `**/adms-cache.json`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 13:16 (UTC+7), Antigravity
+- Permintaan: verifikasi tap nyata setelah `AUTO_SYNC_SECONDS=0` aktif di VPS.
+- Dikerjakan: mengonfirmasi dari log VPS bahwa ADMS Push real-time sudah aktif sepenuhnya (`[ADMS BWXP193960027] +1 log baru disimpan ke Firestore (0 duplikat, 0 belum terpetakan)`), bebas Tailscale & laptop. Memperbarui Status sekarang pada `CATATAN_AI.md`.
+
+### 2026-12-08 13:10 (UTC+7), Antigravity
+- Permintaan: verifikasi log PM2 setelah Gateway (`192.168.18.1`) & Server Port (`24483`) diperbaiki dan mesin X100-C di-reboot.
+- Dikerjakan: mengonfirmasi dari log VPS bahwa ADMS Push telah berhasil terhubung (`[ADMS] SN=BWXP193960027: 57 diterima, +0 baru, 57 duplikat` dan `19 diterima, +0 baru, 19 duplikat`), serta memandu mematikan `AUTO_SYNC_SECONDS=0` di `/opt/x100c-bridge/.env` agar sistem 100% bebas ketergantungan Tailscale.
 
 ### 2026-12-08 12:51 (UTC+7), Antigravity
 - Permintaan: minta perintah `git push`.
