@@ -330,7 +330,9 @@ function loadAdmsCache() {
     if (raw?.sn) admsState.sn = String(raw.sn);
     if (raw?.lastSeenAt) admsState.lastSeenAt = String(raw.lastSeenAt);
     if (Number.isInteger(raw?.cmdCounter)) admsState.cmdCounter = raw.cmdCounter;
-    if (Array.isArray(raw?.cmdQueue)) admsState.cmdQueue = raw.cmdQueue.slice(-200);
+    if (Array.isArray(raw?.cmdQueue)) {
+      admsState.cmdQueue = raw.cmdQueue.filter((q) => !String(q?.cmd || '').startsWith('SET OPTION DateTime')).slice(-200);
+    }
     if (Array.isArray(raw?.users)) {
       for (const u of raw.users) {
         if (u?.pin) admsState.usersByPin.set(String(u.pin), u);
@@ -462,6 +464,18 @@ const server = http.createServer(async (req, res) => {
         const rawBody = await readTextBody(req);
         if (table === 'ATTLOG') {
           const parsed = parseAdmsAttLog(rawBody);
+          // Jika tap real-time tunggal namun jam mesin melenceng >5 menit (mis. baterai CMOS lemah/DST), pakai jam server WIB
+          if (parsed.length === 1) {
+            const tapMs = Date.parse(parsed[0].timestamp);
+            const nowMs = Date.now();
+            if (!Number.isNaN(tapMs) && Math.abs(nowMs - tapMs) > 5 * 60_000) {
+              const oldTs = parsed[0].timestamp;
+              const serverIso = new Date(nowMs).toISOString();
+              const wibClock = new Date(nowMs + 7 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+              parsed[0].timestamp = serverIso;
+              console.warn(`[ADMS ${sn}] Jam mesin melenceng (${oldTs}), otomatis pakai jam server (${wibClock} WIB / ${serverIso}).`);
+            }
+          }
           const fsDb = initFirestoreClient();
           if (fsDb && parsed.length > 0) {
             const deviceId = (process.env.DEVICE_ID || 'DEV-X100C-01').trim();
@@ -629,10 +643,33 @@ const server = http.createServer(async (req, res) => {
       const tg = settings?.telegram || {};
       const chatId = String(body.chatId || tg.chatId || process.env.TELEGRAM_CHAT_ID || '').trim();
       const text = await buildDailyTelegramReport(fsDb, kind, settings);
-      await sendTelegramMessage(text, chatId);
+      await sendTelegramMessage(text, chatId, { parse_mode: 'HTML' });
       return sendJson(res, 200, { ok: true, kind, chatId });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: `Gagal mengirim laporan Telegram: ${formatErr(err)}` });
+    }
+  }
+
+  if (url.pathname === '/telegram/broadcast' && req.method === 'POST') {
+    try {
+      const fsDb = initFirestoreClient();
+      if (!fsDb) {
+        return sendJson(res, 400, { ok: false, error: 'Firestore Admin belum aktif di bridge VPS (serviceAccountKey.json belum ada).' });
+      }
+      const body = await readJsonBody(req);
+      const settings = await getCachedMainSettings(fsDb);
+      const groupChatId = String(body.groupChatId || settings?.telegram?.chatId || process.env.TELEGRAM_CHAT_ID || '').trim();
+      const stats = await broadcastTelegramAnnouncement(fsDb, {
+        title: body.title,
+        message: body.message,
+        actorId: body.actorId || 'web:admin',
+        actorName: body.actorName || 'Owner / HR',
+        includeGroup: body.includeGroup !== false,
+        groupChatId,
+      });
+      return sendJson(res, 200, { ok: true, ...stats });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: `Gagal mengirim pengumuman Telegram: ${formatErr(err)}` });
     }
   }
 
@@ -739,11 +776,31 @@ function buildEventId(deviceId, fp, timestampIso, type, deviceEventId) {
 function mapStatusToType(raw) {
   if (raw == null || raw === '') return 'PUNCH';
   const s = String(raw).trim().toUpperCase();
-  if (s === '0' || s === 'IN' || s === 'CHECKIN' || s === 'CLOCK_IN') return 'CLOCK_IN';
+  // Status '0' di mesin Solution X100-C adalah mode default mesin saat karyawan tap jari tanpa menekan tombol Check-Out.
+  // Simpan sebagai PUNCH agar sistem menentukan Masuk/Pulang otomatis berdasarkan Sesi Absensi.
+  if (s === '0') return 'PUNCH';
+  if (s === 'IN' || s === 'CHECKIN' || s === 'CLOCK_IN') return 'CLOCK_IN';
   if (s === '1' || s === 'OUT' || s === 'CHECKOUT' || s === 'CLOCK_OUT') return 'CLOCK_OUT';
   if (s === '4' || s === 'OT-IN' || s === 'OT_START') return 'OT_START';
   if (s === '5' || s === 'OT-OUT' || s === 'OT_END') return 'OT_END';
   return 'PUNCH';
+}
+
+function getCheckOutStartMin(schedule) {
+  if (schedule?.sessions?.checkOutStart) {
+    const [ch, cm] = String(schedule.sessions.checkOutStart).split(':').map(Number);
+    if (!Number.isNaN(ch) && !Number.isNaN(cm)) return ch * 60 + cm;
+  }
+  const [sh, sm] = String(schedule?.startTime || '09:00').split(':').map(Number);
+  const [eh, em] = String(schedule?.endTime || '21:00').split(':').map(Number);
+  const startMin = (Number.isNaN(sh) ? 9 : sh) * 60 + (Number.isNaN(sm) ? 0 : sm);
+  const endMin = (Number.isNaN(eh) ? 21 : eh) * 60 + (Number.isNaN(em) ? 0 : em);
+  return Math.max(startMin + 60, endMin - 15);
+}
+
+function effectivePunchType(l) {
+  if (l?.source === 'DEVICE' && l?.type === 'CLOCK_IN') return 'PUNCH';
+  return l?.type || 'PUNCH';
 }
 
 function initFirestoreClient() {
@@ -849,6 +906,112 @@ function fmtOtStatusLabel(o) {
   return 'Disetujui';
 }
 
+async function broadcastTelegramAnnouncement(fsDb, { title = '', message = '', actorId = 'system', actorName = 'Owner / HR', includeGroup = true, groupChatId = '' }) {
+  const cleanMsg = String(message || '').trim();
+  const cleanTitle = String(title || '').trim();
+  if (!cleanMsg) throw new Error('Isi pengumuman wajib diisi.');
+
+  const { date, hhmm } = getWibNow();
+  const { empInfoById } = await getCachedEmployeeMaps(fsDb);
+
+  const uniqueChats = new Set();
+  for (const info of empInfoById.values()) {
+    const cid = String(info?.telegramChatId || '').trim();
+    if (cid) uniqueChats.add(cid);
+  }
+
+  const header = cleanTitle ? `📢 <b>PENGUMUMAN — ${escHtml(cleanTitle)}</b>` : '📢 <b>PENGUMUMAN — HOMYPACK</b>';
+  const payload = [
+    header,
+    '',
+    escHtml(cleanMsg),
+    '',
+    `<i>Dikirim oleh ${escHtml(actorName)} · ${escHtml(fmtIndoDate(date))} ${escHtml(hhmm)} WIB</i>`,
+  ].join('\n');
+
+  let sent = 0;
+  let failed = 0;
+  for (const cid of uniqueChats) {
+    try {
+      await sendTelegramMessage(payload, cid, { parse_mode: 'HTML' });
+      sent++;
+    } catch (err) {
+      failed++;
+      console.error(`[Telegram] Gagal kirim pengumuman ke ${cid}:`, formatErr(err));
+    }
+    if (uniqueChats.size > 5) await new Promise((r) => setTimeout(r, 35));
+  }
+
+  let groupSent = false;
+  const cleanGroup = String(groupChatId || '').trim();
+  if (includeGroup && cleanGroup && !uniqueChats.has(cleanGroup)) {
+    try {
+      await sendTelegramMessage(payload, cleanGroup, { parse_mode: 'HTML' });
+      groupSent = true;
+    } catch (err) {
+      console.error(`[Telegram] Gagal kirim pengumuman ke grup ${cleanGroup}:`, formatErr(err));
+    }
+  }
+
+  await fsDb.collection('hr_audit_logs').add({
+    at: FieldValue.serverTimestamp(),
+    actorId: String(actorId),
+    actorName: String(actorName),
+    actorRole: 'OWNER',
+    action: 'TELEGRAM_BROADCAST',
+    entity: 'employees',
+    entityId: 'broadcast',
+    summary: `Broadcast pengumuman Telegram${cleanTitle ? ` "${cleanTitle}"` : ''}: terkirim ke ${sent}/${uniqueChats.size} karyawan${groupSent ? ' + Grup' : ''}`,
+    meta: null,
+  }).catch(() => undefined);
+
+  return { totalRecipients: uniqueChats.size, sent, failed, groupSent };
+}
+
+async function broadcastApprovedLeaveToEmployees(fsDb, l, excludeChatIds = []) {
+  const { empInfoById } = await getCachedEmployeeMaps(fsDb);
+  const excluded = new Set(excludeChatIds.map((c) => String(c || '').trim()).filter(Boolean));
+  const uniqueChats = new Set();
+  for (const info of empInfoById.values()) {
+    const cid = String(info?.telegramChatId || '').trim();
+    if (cid && !excluded.has(cid)) uniqueChats.add(cid);
+  }
+  if (!uniqueChats.size) return { totalRecipients: 0, sent: 0, failed: 0 };
+
+  const typeLabel =
+    l.type === 'SAKIT' ? 'Sakit'
+    : l.type === 'CUTI' ? 'Cuti'
+    : 'Izin / Tidak Masuk';
+  const range =
+    l.endDate && l.endDate !== l.startDate
+      ? `${fmtIndoDate(l.startDate)} s.d. ${fmtIndoDate(l.endDate)}`
+      : fmtIndoDate(l.startDate);
+  const payload = [
+    '📢 <b>PENGUMUMAN KETIDAKHADIRAN</b>',
+    '',
+    `👤 <b>${escHtml(l.employeeName || 'Karyawan')}</b>`,
+    `📌 Status: <b>${escHtml(typeLabel)}</b> (Disetujui)`,
+    `📅 Tanggal: ${escHtml(range)} (${l.workingDays || 1} hari kerja)`,
+    '',
+    '<i>Info ini dikirim otomatis agar tim dapat menyesuaikan pekerjaan.</i>',
+  ].join('\n');
+
+  let sent = 0;
+  let failed = 0;
+  for (const cid of uniqueChats) {
+    try {
+      await sendTelegramMessage(payload, cid, { parse_mode: 'HTML' });
+      sent++;
+    } catch (err) {
+      failed++;
+      console.error(`[Telegram] Gagal broadcast ketidakhadiran ke ${cid}:`, formatErr(err));
+    }
+    if (uniqueChats.size > 5) await new Promise((r) => setTimeout(r, 35));
+  }
+  console.log(`[Telegram] Broadcast ${typeLabel} ${l.employeeName} terkirim ke ${sent}/${uniqueChats.size} karyawan.`);
+  return { totalRecipients: uniqueChats.size, sent, failed };
+}
+
 async function buildDailyTelegramReport(fsDb, kind, settings) {
   const { date, hhmm, dow } = getWibNow();
   const tg = settings?.telegram || {};
@@ -893,7 +1056,7 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
   const [eh, em] = String(schedule.endTime || '21:00').split(':').map(Number);
   const startMin = (sh || 9) * 60 + (sm || 0);
   const endMin = (eh || 21) * 60 + (em || 0);
-  const checkOutStartMin = Math.max(startMin + 60, endMin - 15);
+  const checkOutStartMin = getCheckOutStartMin(schedule);
   const logs = logSnap.docs.map((d) => d.data()).sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
   for (const l of logs) {
     const empId = l.employeeId || fpToEmpId.get(normPin(l.fingerprintId));
@@ -903,7 +1066,7 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
     const w = new Date(ms + 7 * 3600_000);
     if (w.toISOString().slice(0, 10) !== date || w.getUTCHours() < cutoffHour) continue;
     if (!tapsByEmp.has(empId)) tapsByEmp.set(empId, []);
-    tapsByEmp.get(empId).push({ iso: l.timestamp, type: l.type, min: w.getUTCHours() * 60 + w.getUTCMinutes(), ms });
+    tapsByEmp.get(empId).push({ iso: l.timestamp, type: effectivePunchType(l), min: w.getUTCHours() * 60 + w.getUTCMinutes(), ms });
   }
 
   const title = kind === 'morning' ? 'Laporan Absensi Pagi' : 'Laporan Absensi Akhir Hari';
@@ -1048,7 +1211,7 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
   const [eh, em] = String(schedule.endTime || '21:00').split(':').map(Number);
   const startMin = (sh || 9) * 60 + (sm || 0);
   const endMin = (eh || 21) * 60 + (em || 0);
-  const checkOutStartMin = Math.max(0, endMin - 15);
+  const checkOutStartMin = getCheckOutStartMin(schedule);
   const nowIso = new Date().toISOString();
 
   const activeEmps = empSnap.docs
@@ -1073,7 +1236,7 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
     const w = new Date(ms + 7 * 3600_000);
     if (w.toISOString().slice(0, 10) !== date || w.getUTCHours() < cutoffHour) continue;
     if (!logsByEmp.has(l.employeeId)) logsByEmp.set(l.employeeId, []);
-    logsByEmp.get(l.employeeId).push({ ...l, min: w.getUTCHours() * 60 + w.getUTCMinutes() });
+    logsByEmp.get(l.employeeId).push({ ...l, type: effectivePunchType(l), min: w.getUTCHours() * 60 + w.getUTCMinutes() });
   }
   for (const arr of logsByEmp.values()) {
     arr.sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
@@ -1291,8 +1454,8 @@ const TELEGRAM_MENU_KEYBOARD = {
   keyboard: [
     [{ text: '/laporan' }, { text: '/pagi' }],
     [{ text: '/absensi' }, { text: '/lembur' }],
-    [{ text: '/verifikasi' }, { text: '/status' }],
-    [{ text: '/help' }],
+    [{ text: '/verifikasi' }, { text: '/pengumuman' }],
+    [{ text: '/status' }, { text: '/help' }],
   ],
   resize_keyboard: true,
 };
@@ -1435,11 +1598,7 @@ function startTelegramBotListener(fsDb) {
 
     const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
     const { schedule } = schHol;
-    const [sh, sm] = String(schedule.startTime || '09:00').split(':').map(Number);
-    const [eh, em] = String(schedule.endTime || '21:00').split(':').map(Number);
-    const checkOutStartMin = schedule.sessions?.checkOutStart
-      ? hhmmToMin(schedule.sessions.checkOutStart)
-      : Math.max((sh || 9) * 60 + (sm || 0) + 60, (eh || 21) * 60 + (em || 0) - 15);
+    const checkOutStartMin = getCheckOutStartMin(schedule);
     const rec = recSnap ? recSnap.docs.map((d) => d.data()).find((r) => r.date === date) || null : null;
     const lv = leaveSnap
       ? leaveSnap.docs
@@ -1465,16 +1624,16 @@ function startTelegramBotListener(fsDb) {
     let clockIn = rec?.clockIn || null;
     let clockOut = rec?.clockOut || null;
     if (!clockIn && todayTaps.length > 0) {
-      const explicitIn = todayTaps.find((t) => t.type === 'CLOCK_IN');
+      const explicitIn = todayTaps.find((t) => effectivePunchType(t) === 'CLOCK_IN');
       clockIn = (explicitIn || todayTaps[0]).timestamp;
     }
     if (!clockOut && todayTaps.length > 0) {
-      const explicitOut = [...todayTaps].reverse().find((t) => t.type === 'CLOCK_OUT');
+      const explicitOut = [...todayTaps].reverse().find((t) => effectivePunchType(t) === 'CLOCK_OUT');
       if (explicitOut) {
         clockOut = explicitOut.timestamp;
       } else {
         const firstOutWin = todayTaps.find((t) => {
-          if (t.type !== 'PUNCH') return false;
+          if (effectivePunchType(t) !== 'PUNCH') return false;
           const w = new Date(Date.parse(t.timestamp) + 7 * 3600_000);
           return w.getUTCHours() * 60 + w.getUTCMinutes() >= checkOutStartMin;
         });
@@ -2174,9 +2333,43 @@ function startTelegramBotListener(fsDb) {
         '• /absensi atau /hadir — Ringkasan kehadiran saat ini',
         '• /lembur — Status lembur hari ini',
         '• /verifikasi — Verifikasi absensi hari ini / kemarin',
+        '• /pengumuman <pesan> — Broadcast pengumuman ke semua karyawan',
         '• /status — Cek koneksi Bridge VPS & mesin X100-C',
       ].join('\n');
       await sendTelegramMessage(help, String(chatId), { reply_markup: TELEGRAM_MENU_KEYBOARD });
+      return;
+    }
+
+    if (cmd === '/pengumuman' || cmd === '/broadcast') {
+      const msgText = rawText.replace(/^\/(pengumuman|broadcast)\s*/i, '').trim();
+      if (!msgText) {
+        await sendTelegramMessage(
+          '📢 <b>Kirim Pengumuman ke Semua Karyawan</b>\n\nKetik isi pengumuman setelah perintah, contoh:\n<code>/pengumuman Besok masuk kerja pukul 08.00 WIB.</code>',
+          String(chatId),
+          { parse_mode: 'HTML' },
+        );
+        return;
+      }
+      const actorName = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || msg.from?.username || 'Owner/HR';
+      const actorId = String(msg.from?.id || chatId || '');
+      const groupId = String(settings?.telegram?.chatId || process.env.TELEGRAM_CHAT_ID || '').trim();
+      const includeGroup = Boolean(groupId && String(chatId) !== groupId);
+      try {
+        const res = await broadcastTelegramAnnouncement(fsDb, {
+          message: msgText,
+          actorId: `telegram:${actorId}`,
+          actorName,
+          includeGroup,
+          groupChatId: groupId,
+        });
+        await sendTelegramMessage(
+          `✅ <b>Pengumuman Terkirim</b>\n\n👥 Terkirim ke <b>${res.sent}</b> dari <b>${res.totalRecipients}</b> karyawan${res.groupSent ? ' + Grup Owner' : ''}${res.failed > 0 ? ` (${res.failed} gagal)` : ''}.`,
+          String(chatId),
+          { parse_mode: 'HTML' },
+        );
+      } catch (err) {
+        await sendTelegramMessage(`⚠️ Gagal kirim pengumuman: ${formatErr(err)}`, String(chatId));
+      }
       return;
     }
 
@@ -2335,8 +2528,7 @@ async function notifyNewTaps(fsDb, insertedLogs, empInfoById) {
     if (insertedLogs.length > 15) return; // Hindari spam ke karyawan saat backfill/sinkronisasi massal
 
     const { schedule: sch } = await getCachedScheduleAndHolidays(fsDb);
-    const [eh, em] = String(sch.endTime || '21:00').split(':').map(Number);
-    const checkOutStartMin = Math.max(0, (eh || 21) * 60 + (em || 0) - 15);
+    const checkOutStartMin = getCheckOutStartMin(sch);
     const todayDate = getWibNow().date;
     const yesterday = new Date(Date.parse(`${todayDate}T00:00:00+07:00`) - 86_400_000 + 7 * 3600_000)
       .toISOString()
@@ -2525,6 +2717,10 @@ function startRealtimeTelegramNotifiers(fsDb) {
               extra,
             ).catch(() => undefined);
           }
+          if (l.status === 'APPROVED' && cfg?.tg?.broadcastLeaveToEmployees !== false) {
+            const empChatId = await getEmpChatId(l.employeeId);
+            void broadcastApprovedLeaveToEmployees(fsDb, l, [empChatId, notifyGroup ? cfg?.tg?.chatId : '']);
+          }
         } else if (ch.type === 'modified' && prev && prev.status === 'PENDING' && (l.status === 'APPROVED' || l.status === 'REJECTED')) {
           const approved = l.status === 'APPROVED';
           const icon = approved ? '✅' : '❌';
@@ -2542,6 +2738,9 @@ function startRealtimeTelegramNotifiers(fsDb) {
               `${icon} Pengajuan ${l.type} Anda ${verb}\n📅 ${range} (${l.workingDays || 1} hari kerja)${noteLine}`,
               empChatId,
             ).catch(() => undefined);
+          }
+          if (approved && cfg?.tg?.broadcastLeaveToEmployees !== false) {
+            void broadcastApprovedLeaveToEmployees(fsDb, l, [empChatId, notifyGroup ? cfg?.tg?.chatId : '']);
           }
         }
       }
@@ -2601,7 +2800,7 @@ function parseAdmsAttLog(rawText) {
     const pin = String(parts[0] || '').trim();
     const dt = String(parts[1] || '').trim(); // "YYYY-MM-DD HH:MM:SS"
     if (!pin || !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(dt)) continue;
-    const timestamp = `${dt.slice(0, 10)}T${dt.slice(11, 19)}+07:00`;
+    const timestamp = new Date(`${dt.slice(0, 10)}T${dt.slice(11, 19)}+07:00`).toISOString();
     const status = parts[2] != null && parts[2] !== '' ? String(parts[2]).trim() : null;
     out.push({ pin, timestamp, status, id: null });
   }

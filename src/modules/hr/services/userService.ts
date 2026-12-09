@@ -1,4 +1,5 @@
-import { createSecondaryAuthUser, isFirebaseConfigured } from '@/lib/firebase';
+import { getAuth, sendPasswordResetEmail } from 'firebase/auth';
+import { createSecondaryAuthUser, getFirebaseApp, isFirebaseConfigured } from '@/lib/firebase';
 import { ROLE_LABEL } from '../constants';
 import type { HrUser, Role } from '../types';
 import { COL, SERVER_TS, db, type Doc } from './db';
@@ -53,11 +54,28 @@ export async function createLoginUser(
 export async function updateLoginUser(
   actor: HrUser,
   targetUid: string,
-  patch: { role?: Role; employeeId?: string | null; departmentId?: string | null; active?: boolean },
+  patch: { displayName?: string; role?: Role; employeeId?: string | null; departmentId?: string | null; active?: boolean },
 ): Promise<void> {
   assertOwner(actor);
   if (targetUid === actor.uid && patch.active === false) fail('Tidak dapat menonaktifkan akun sendiri.');
+  if (targetUid === actor.uid && patch.role && patch.role !== actor.role) fail('Tidak dapat mengubah peran akun yang sedang login.');
+  const next: Record<string, unknown> = { ...patch, updatedAt: SERVER_TS };
+  if (patch.displayName !== undefined) {
+    const cleanName = patch.displayName.trim();
+    if (cleanName.length < 3) fail('Nama minimal 3 karakter.');
+    next.displayName = cleanName;
+  }
   if (patch.role && !VALID_ROLES.includes(patch.role)) fail('Role tidak valid.');
-  await db.set(COL.users, targetUid, { ...patch, updatedAt: SERVER_TS }, true);
-  await audit(actor, 'USER_UPDATE', 'users', targetUid, `Akun pengguna ${targetUid} diperbarui`);
+  await db.set(COL.users, targetUid, next, true);
+  await audit(actor, 'USER_UPDATE', 'users', targetUid, `Akun pengguna ${patch.displayName ? `${patch.displayName.trim()} (${targetUid})` : targetUid} diperbarui`);
+}
+
+export async function sendUserPasswordReset(actor: HrUser, targetUid: string, targetEmail: string): Promise<void> {
+  assertOwner(actor);
+  const email = targetEmail.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Email pengguna tidak valid.');
+  if (isFirebaseConfigured) {
+    await sendPasswordResetEmail(getAuth(getFirebaseApp()), email);
+  }
+  await audit(actor, 'USER_PASSWORD_RESET', 'users', targetUid, `Link reset password dikirim ke ${email}`);
 }

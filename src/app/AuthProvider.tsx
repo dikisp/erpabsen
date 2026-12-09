@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { GoogleAuthProvider, getAuth, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, signOut } from 'firebase/auth';
 import { isFirebaseConfigured, getFirebaseApp } from '@/lib/firebase';
 import { db, COL } from '@/modules/hr/services/db';
 import { DEMO_USERS } from '@/modules/hr/services/seed';
@@ -12,6 +12,8 @@ interface AuthCtx {
   error: string | null;
   loginDemo: (uid: string) => void;
   loginEmail: (email: string, password: string) => Promise<void>;
+  loginGoogle: () => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -92,6 +94,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const loginGoogle = useCallback(async () => {
+    setError(null);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    try {
+      await signInWithPopup(getAuth(getFirebaseApp()), provider);
+    } catch (e) {
+      const code = (e as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return;
+      if (code === 'auth/popup-blocked') {
+        throw new Error('Popup login Google diblokir browser. Izinkan popup lalu coba lagi.');
+      }
+      throw new Error('Gagal masuk dengan Google. Pastikan provider Google aktif di Firebase Console.');
+    }
+  }, []);
+
+  const resetPassword = useCallback(async (email: string) => {
+    const clean = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      throw new Error('Masukkan alamat email yang valid terlebih dahulu.');
+    }
+    try {
+      await sendPasswordResetEmail(getAuth(getFirebaseApp()), clean);
+    } catch (e) {
+      const code = (e as { code?: string })?.code ?? '';
+      if (code === 'auth/too-many-requests') {
+        throw new Error('Terlalu banyak permintaan reset. Coba lagi beberapa menit lagi.');
+      }
+      throw new Error('Gagal mengirim email reset kata sandi.');
+    }
+  }, []);
+
   const logout = useCallback(async () => {
     if (isFirebaseConfigured) await signOut(getAuth(getFirebaseApp()));
     localStorage.removeItem(DEMO_KEY);
@@ -99,6 +133,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.hash = '/';
   }, []);
 
-  const value = useMemo(() => ({ user, loading, mode: (isFirebaseConfigured ? 'firebase' : 'demo') as 'demo' | 'firebase', error, loginDemo, loginEmail, logout }), [user, loading, error, loginDemo, loginEmail, logout]);
+  const value = useMemo(() => ({ user, loading, mode: (isFirebaseConfigured ? 'firebase' : 'demo') as 'demo' | 'firebase', error, loginDemo, loginEmail, loginGoogle, resetPassword, logout }), [user, loading, error, loginDemo, loginEmail, loginGoogle, resetPassword, logout]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

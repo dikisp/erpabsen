@@ -69,7 +69,7 @@ export function scopeFor(user: HrUser): { field: string; value: string }[] | 'AL
     case 'ADMIN_HR':
       return 'ALL';
     case 'KEPALA_BAGIAN':
-      return user.departmentId ? [{ field: 'departmentId', value: user.departmentId }] : null;
+      return user.departmentId ? [{ field: 'departmentId', value: user.departmentId }] : 'ALL';
     case 'EMPLOYEE':
       return user.employeeId ? [{ field: 'employeeId', value: user.employeeId }] : null;
     default:

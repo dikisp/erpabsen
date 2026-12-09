@@ -18,6 +18,105 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-09 18:30 (UTC+7), Antigravity
+- Permintaan: edit data karyawan memunculkan error `Missing or insufficient permissions`, namun tampilan di layar berubah — menanyakan apakah data masuk ke Firestore dan memperbaiki penyebabnya.
+- Dikerjakan:
+  - Menjelaskan bahwa di `employeeService.ts` (`updateEmployee`), penyimpanan ke `employees` (profil, FP, Telegram) berhasil masuk ke Firestore lebih dulu, lalu gagal pada langkah kedua (`employee_compensation`) jika `dailyWage` masih `0` (mis. karyawan hasil auto-import mesin) karena rule `allow update` mewajibkan `dailyWage > 0`.
+  - `firestore.rules`: menambahkan `changedOnly(['bank', 'updatedAt'])` pada cabang `isOwner()` di `match /employee_compensation/{id}` agar Owner bisa mengedit profil/rekening karyawan meski upah hariannya masih `0`.
+- Belum selesai / perlu tindakan user: jalankan `firebase deploy --only firestore:rules`.
+
+### 2026-12-09 18:07 (UTC+7), Antigravity
+- Permintaan: tap pulang sudah dilakukan di mesin (misal 17:56/17:57 pada jadwal `08:00–18:00`), namun log tercatat sebagai `Clock In` dan jam pulang tidak terupdate.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`:
+    - `mapStatusToType`: status default mesin `'0'` kini disimpan sebagai `'PUNCH'` (bukan `'CLOCK_IN'`) agar diklasifikasikan otomatis berdasarkan Sesi Masuk & Sesi Pulang.
+    - Menambahkan `getCheckOutStartMin(schedule)` (memakai `schedule.sessions.checkOutStart` bila ada) dan `effectivePunchType(l)` (memperlakukan log lama `DEVICE` + `CLOCK_IN` seperti `PUNCH`) pada `buildDailyTelegramReport`, `verifyAttendanceDateFromTelegram`, `/cekabsen`, dan `notifyNewTaps`.
+  - `src/modules/hr/engine/AttendanceEngine.ts`: `classifyPunches` kini memperlakukan log `source === 'DEVICE' && type === 'CLOCK_IN'` sebagai tap generik sehingga tap sore hari ini yang sudah terlanjur tercatat `CLOCK_IN` tetap langsung terhitung sebagai `CLOCK_OUT` setelah `Proses Ulang`.
+- Belum selesai / perlu tindakan user: upload `bridge/x100c/server.mjs` ke VPS + `pm2 restart x100c-bridge`, deploy frontend (`npm run build` + `firebase deploy --only hosting`), lalu klik **Proses Ulang** di halaman Absensi → Harian untuk memperbarui tap hari ini.
+
+### 2026-12-09 17:58 (UTC+7), Antigravity
+- Permintaan: tambahkan tombol reset password.
+- Dikerjakan:
+  - `src/app/AuthProvider.tsx` & `src/app/LoginPage.tsx`: menambahkan `resetPassword` (`sendPasswordResetEmail`) dan tombol **Lupa kata sandi?** di halaman login mode Firebase.
+  - `src/modules/hr/services/userService.ts` & `src/modules/hr/pages/SettingsPage.tsx`: menambahkan `sendUserPasswordReset` dan tombol **Reset PW** di tab **Pengaturan HR → Akun & Peran** agar Owner bisa mengirim link reset password ke email pengguna.
+- Belum selesai / perlu tindakan user: `npm run build` + `firebase deploy --only hosting`.
+
+### 2026-12-09 15:24 (UTC+7), Antigravity
+- Permintaan: tambahkan broadcast pengumuman ke semua karyawan saat pengajuan izin, tidak masuk, sakit, atau cuti disetujui.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `broadcastApprovedLeaveToEmployees` dan memanggilnya di watcher `leave_requests` (`onSnapshot`) saat pengajuan berstatus `APPROVED` (baik disetujui dari web maupun inline button Telegram), mengirim info pengumuman ketidakhadiran ke seluruh karyawan yang Telegram-nya tertaut (kecuali karyawan pemohon & grup yang sudah menerima notifikasi keputusan).
+  - `src/modules/hr/types/index.ts` & `src/modules/hr/pages/SettingsPage.tsx`: menambahkan opsi `broadcastLeaveToEmployees` (default aktif) di tab **Telegram → Notifikasi Real-Time**.
+- Belum selesai / perlu tindakan user: upload `bridge/x100c/server.mjs` ke VPS + `pm2 restart x100c-bridge`, serta `npm run build` + `firebase deploy --only hosting`.
+
+### 2026-12-09 14:52 (UTC+7), Antigravity
+- Permintaan: pilih opsi nomor 2 — tambahkan login Google khusus untuk akun/email yang sudah didaftarkan Owner.
+- Dikerjakan:
+  - `src/app/AuthProvider.tsx`: menambahkan `loginGoogle` (`GoogleAuthProvider` + `signInWithPopup` dengan `prompt: 'select_account'`). Akun yang belum memiliki dokumen `users/{uid}` aktif tetap otomatis ditolak dan di-`signOut`.
+  - `src/app/LoginPage.tsx`: menambahkan tombol **Masuk dengan Google** di halaman login mode Firebase.
+- Belum selesai / perlu tindakan user: aktifkan provider **Google** di Firebase Console (**Authentication → Sign-in method**), lalu `npm run build` + `firebase deploy --only hosting`.
+
+### 2026-12-09 14:49 (UTC+7), Antigravity
+- Permintaan: menanyakan apakah bisa ditambahkan fitur daftar dan login pakai Google.
+- Dikerjakan: memeriksa `src/app/AuthProvider.tsx` & `src/app/LoginPage.tsx`, lalu menjelaskan opsi alur keamanan/persetujuan akun (login Google + pendaftaran mandiri dengan approval Owner/HR atau pradaftar email) sebelum implementasi.
+
+### 2026-12-09 13:30 (UTC+7), Antigravity
+- Permintaan: setelah deploy, `KEPALA_BAGIAN` masih mendapat `Missing or insufficient permissions` saat memuat data HR.
+- Dikerjakan: memperbarui `firestore.rules` agar `inMyDept(d)` juga menganggap string kosong (`myDept() == ''`) sebagai semua departemen, serta mengizinkan `isHead()` membaca koleksi `employees` (tanpa membuka `employee_compensation`).
+
+### 2026-12-09 13:10 (UTC+7), Antigravity
+- Permintaan: role `KEPALA_BAGIAN` tidak bisa melihat absensi; berikan izinnya agar dapat menjalankan tugasnya.
+- Dikerjakan:
+  - `firestore.rules`: memperbarui `inMyDept(d)` (`myDept() == null || d.departmentId == myDept()`) agar Kepala Bagian tanpa batasan departemen bisa melihat semua departemen (atau departemennya bila diisi), dan mengizinkan `isHead()` membaca `attendance_logs`.
+  - `src/modules/hr/auth/permissions.ts` (`scopeFor`) & `src/modules/hr/hooks/HrProvider.tsx`: fallback ke `'ALL'` / `[]` saat `departmentId` kosong pada `KEPALA_BAGIAN`.
+  - `src/modules/hr/pages/SettingsPage.tsx`: menambahkan pilihan `Cakupan Departemen` (Semua Departemen / departemen tertentu) pada modal Tambah & Edit `KEPALA_BAGIAN`.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,133.98 kB).
+
+### 2026-12-09 12:49 (UTC+7), Antigravity
+- Permintaan: tambahkan tombol Edit pada Pengaturan HR → tab Akun & Peran (untuk memperbaiki salah input dan ubah role/jabatan).
+- Dikerjakan:
+  - `src/modules/hr/services/userService.ts`: memperluas `updateLoginUser` untuk mendukung edit `displayName` (min. 3 karakter) dan melarang perubahan role akun sendiri yang sedang login.
+  - `src/modules/hr/pages/SettingsPage.tsx`: menambahkan tombol **Edit** dan modal `Edit Pengguna Login` pada `UsersTab` untuk mengubah nama, role/peran, dan tautan profil karyawan.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,133.07 kB).
+
+### 2026-12-09 11:51 (UTC+7), Antigravity
+- Permintaan: tambahkan fitur broadcast pengumuman ke Telegram karyawan lewat Bot Telegram dan Website.
+- Dikerjakan:
+  - `bridge/x100c/server.mjs`: menambahkan `broadcastTelegramAnnouncement` (memakai `getCachedEmployeeMaps` dengan aturan 1 Chat ID = 1 karyawan + catat `TELEGRAM_BROADCAST` ke `hr_audit_logs`), endpoint `POST /telegram/broadcast`, serta perintah & tombol `/pengumuman` (alias `/broadcast`) untuk Owner/HR; juga menambahkan `parse_mode: 'HTML'` pada `/telegram/test`.
+  - `src/modules/hr/pages/SettingsPage.tsx`: menambahkan kartu **Broadcast Pengumuman ke Karyawan** di tab Telegram + menyimpan `Token Bridge` ke `localStorage` (`homypack_x100c_bridge_token`).
+- Verifikasi: `node --check bridge/x100c/server.mjs`, `node ./node_modules/typescript/bin/tsc --noEmit`, dan `vite build` lulus (exit 0, `dist/index.html` 2,130.94 kB).
+
+### 2026-12-08 19:44 (UTC+7), Antigravity
+- Permintaan: jam mesin masih loncat +1 jam setelah disetel manual.
+- Dikerjakan: menambahkan filter pada `loadAdmsCache()` di `bridge/x100c/server.mjs` untuk membuang sisa antrean `SET OPTION DateTime` dari `adms-cache.json`, dan mengingatkan upload `server.mjs` terbaru + `pm2 restart x100c-bridge` sebelum menyetel jam mesin.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 19:41 (UTC+7), Antigravity
+- Permintaan: jam di mesin X100-C menjadi lebih cepat 1 jam (`20:40` saat waktu aktual `19:40`).
+- Dikerjakan: menghapus `TimeZone=7` dan `SET OPTION DateTime=...` dari `bridge/x100c/server.mjs` (karena sebagian firmware ZKTeco menambah offset +1 jam / DST saat menerima `TimeZone`/`SET OPTION DateTime`), namun tetap mempertahankan fallback otomatis ke jam server VPS saat tap masuk berselisih `> 5 menit`.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 19:38 (UTC+7), Antigravity
+- Permintaan: absen pagi tidak tampil setelah coba hitung kalkulasi gaji; user bertanya apakah kalkulasi gaji menghapus absen.
+- Dikerjakan: memastikan `calculateRun`/`previewPayroll` tidak pernah menghapus `attendance_logs`/`attendance_records`; menemukan dan memperbaiki perbedaan format timestamp `+07:00` vs `.000Z` pada `parseAdmsAttLog` dan fallback jam server di `bridge/x100c/server.mjs` agar selalu memakai `.toISOString()` (`.000Z`) sama dengan `wibToIso()` di Web ERP (mencegah log ADMS > 17:00 WIB terlewat filter tanggal Web).
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 14:15 (UTC+7), Antigravity
+- Permintaan: klik Tes Koneksi ke mesin memunculkan error "Token tidak valid".
+- Dikerjakan: memperbaiki `test` dan `autoSync` di `src/modules/hr/pages/DevicesPage.tsx` agar otomatis mengirimkan `readStoredBridgeToken()` dari `localStorage` ke adapter.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,128.66 kB).
+
+### 2026-12-08 14:02 (UTC+7), Antigravity
+- Permintaan: jika jam di mesin X100-C error/berhenti saat mati lampu, waktu input data otomatis ikut jam server/website yang akurat.
+- Dikerjakan: memperbarui `bridge/x100c/server.mjs` pada handler ADMS:
+  1) Saat handshake `GET /iclock/cdata`, menambahkan `TimeZone=7` dan mengirim `SET OPTION DateTime=<WIB>` (maks. 1×/jam) agar jam mesin otomatis disinkronkan.
+  2) Saat `POST /iclock/cdata?table=ATTLOG` menerima tap real-time tunggal dengan selisih `> 5 menit` dari jam server, otomatis memakai jam server WIB aktual dan mengantrekan koreksi jam ke mesin.
+- Verifikasi: `node --check bridge/x100c/server.mjs` lulus (exit 0).
+
+### 2026-12-08 13:59 (UTC+7), Antigravity
+- Permintaan: Token Bridge di halaman Mesin Fingerprint tidak boleh hilang saat halaman di-refresh.
+- Dikerjakan: memperbarui `src/modules/hr/pages/DevicesPage.tsx` agar `Token Bridge` (dan `TokenModal`) otomatis disimpan dan dimuat dari `localStorage` browser (`homypack_x100c_bridge_token`), tetap tidak disimpan ke Firestore.
+- Verifikasi: `node ./node_modules/typescript/bin/tsc --noEmit` & `vite build` lulus (exit 0, `dist/index.html` 2,128.61 kB).
+
 ### 2026-12-08 13:51 (UTC+7), Antigravity
 - Permintaan: bantu perintah `git push`.
 - Dikerjakan: memeriksa `git status` (`main`, 3 file berubah: `.gitignore`, `CATATAN_AI.md`, `bridge/x100c/server.mjs`) dan memberikan perintah `git add`, `git commit`, dan `git push origin main`.

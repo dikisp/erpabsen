@@ -48,7 +48,7 @@ export function HrProvider({ user, children }: { user: HrUser; children: ReactNo
   const schedulesQ = useCollection<WorkSchedule>(COL.schedules);
   const deptQ = useCollection<Department>(COL.departments);
   const role = user.role;
-  const empWhere: Where[] | null = role === 'OWNER' || role === 'ADMIN_HR' || role === 'FINANCE' ? [] : role === 'KEPALA_BAGIAN' ? (user.departmentId ? [{ field: 'departmentId', op: '==', value: user.departmentId }] : null) : user.employeeId ? [{ field: 'id', op: '==', value: user.employeeId }] : null;
+  const empWhere: Where[] | null = role === 'OWNER' || role === 'ADMIN_HR' || role === 'FINANCE' ? [] : role === 'KEPALA_BAGIAN' ? (user.departmentId ? [{ field: 'departmentId', op: '==', value: user.departmentId }] : []) : user.employeeId ? [{ field: 'id', op: '==', value: user.employeeId }] : null;
   const compWhere: Where[] | null = canRole(role, 'employee.wage') ? [] : role === 'EMPLOYEE' && user.employeeId ? [{ field: 'id', op: '==', value: user.employeeId }] : null;
   const profiles = useCollection<EmployeeProfile>(COL.employees, empWhere);
   const comps = useCollection<Compensation>(COL.compensation, compWhere);

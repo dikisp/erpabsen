@@ -115,8 +115,11 @@ function inSessionWindow(min: number, startHhmm: string, endHhmm: string): boole
 /** Menentukan jenis punch generik: tap PERTAMA di sesi masuk = masuk, tap PERTAMA di sesi pulang = pulang. */
 export function classifyPunches(logs: AttendanceLog[], schedule: WorkSchedule, dayCutoffHour = 5): ResolvedPunch[] {
   const sorted = [...logs].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-  const explicit = sorted.filter((l) => l.type !== 'PUNCH');
-  const generic = sorted.filter((l) => l.type === 'PUNCH');
+  // Mesin fingerprint (mis. Solution X100-C) mengirim status default '0' untuk semua tap jika operator tidak menekan tombol Check-Out.
+  // Log DEVICE bertipe CLOCK_IN lama maupun PUNCH diklasifikasikan berdasarkan sesi masuk/pulang agar tap sore tetap terbaca pulang.
+  const isGeneric = (l: AttendanceLog) => l.type === 'PUNCH' || (l.source === 'DEVICE' && l.type === 'CLOCK_IN');
+  const explicit = sorted.filter((l) => !isGeneric(l));
+  const generic = sorted.filter(isGeneric);
   const out: ResolvedPunch[] = explicit.map((l) => ({ type: l.type as ConcreteType, timestamp: l.timestamp, logId: l.id }));
   const hasIn = explicit.some((l) => l.type === 'CLOCK_IN');
   const hasOut = explicit.some((l) => l.type === 'CLOCK_OUT');

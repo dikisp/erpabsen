@@ -96,7 +96,8 @@ function DeviceList() {
       syncingRef.current = true;
       try {
         for (const d of targets) {
-          const adapter = d.adapter === 'X100C' ? new X100CAdapter({ baseUrl: d.endpoint ?? '' }) : new HttpApiFingerprintAdapter({ baseUrl: d.endpoint ?? '' });
+          const storedTok = readStoredBridgeToken() || undefined;
+          const adapter = d.adapter === 'X100C' ? new X100CAdapter({ baseUrl: d.endpoint ?? '', token: storedTok }) : new HttpApiFingerprintAdapter({ baseUrl: d.endpoint ?? '', token: storedTok });
           const s = await syncFromAdapter(user, d, adapter);
           setResult(s);
         }
@@ -126,7 +127,7 @@ function DeviceList() {
     if (s) setResult(s);
   };
   const test = async (d: FingerprintDevice) => {
-    const r = await makeAdapter(d).testConnection();
+    const r = await makeAdapter(d, readStoredBridgeToken() || undefined).testConnection();
     alert(`${d.name}\n\n${r.message}`);
   };
 
@@ -179,11 +180,28 @@ function DeviceList() {
   );
 }
 
+const BRIDGE_TOKEN_KEY = 'homypack_x100c_bridge_token';
+const readStoredBridgeToken = (): string => {
+  try {
+    return localStorage.getItem(BRIDGE_TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+const saveStoredBridgeToken = (val: string) => {
+  try {
+    if (val) localStorage.setItem(BRIDGE_TOKEN_KEY, val);
+    else localStorage.removeItem(BRIDGE_TOKEN_KEY);
+  } catch {
+    // Abaikan jika storage diblokir
+  }
+};
+
 function TokenModal({ device, onClose, onGo }: { device: FingerprintDevice; onClose: () => void; onGo: (token?: string) => void }) {
-  const [t, setT] = useState('');
+  const [t, setT] = useState(readStoredBridgeToken);
   return (
-    <Modal open onClose={onClose} size="sm" title="Sinkronisasi API" subtitle={device.endpoint ?? ''} footer={<><Button variant="secondary" onClick={onClose}>Batal</Button><Button onClick={() => onGo(t || undefined)}>Mulai Sinkronisasi</Button></>}>
-      <Field label="Token API (opsional)" hint="Hanya dipakai untuk permintaan ini — tidak disimpan di Firestore."><Input type="password" value={t} onChange={(e) => setT(e.target.value)} /></Field>
+    <Modal open onClose={onClose} size="sm" title="Sinkronisasi API" subtitle={device.endpoint ?? ''} footer={<><Button variant="secondary" onClick={onClose}>Batal</Button><Button onClick={() => { saveStoredBridgeToken(t); onGo(t || undefined); }}>Mulai Sinkronisasi</Button></>}>
+      <Field label="Token API (opsional)" hint="Disimpan di browser ini saja — tidak disimpan di Firestore."><Input type="password" value={t} onChange={(e) => setT(e.target.value)} /></Field>
     </Modal>
   );
 }
@@ -246,7 +264,11 @@ function UserSyncTab() {
   const [pushReport, setPushReport] = useState<TwoWaySyncReport | null>(null);
   const [autoCreateEmp, setAutoCreateEmp] = useState(true);
   const [removeInactive, setRemoveInactive] = useState(true);
-  const [token, setToken] = useState('');
+  const [token, setTokenState] = useState(readStoredBridgeToken);
+  const setToken = (val: string) => {
+    setTokenState(val);
+    saveStoredBridgeToken(val);
+  };
   const [linking, setLinking] = useState<DeviceUser | null>(null);
   const [linkEmpId, setLinkEmpId] = useState('');
   const { busy, run } = useAction();

@@ -7,23 +7,54 @@ import { useAuth } from './AuthProvider';
 import { useTheme } from './theme';
 
 export default function LoginPage() {
-  const { mode, loginDemo, loginEmail, error } = useAuth();
+  const { mode, loginDemo, loginEmail, loginGoogle, resetPassword, error } = useAuth();
   const { theme, toggle } = useTheme();
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setErr(null);
+    setNotice(null);
     try {
       await loginEmail(email, pw);
     } catch (x) {
       setErr((x as Error).message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleGoogle = async () => {
+    setGoogleBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      await loginGoogle();
+    } catch (x) {
+      setErr((x as Error).message);
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleReset = async () => {
+    setResetBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      await resetPassword(email);
+      setNotice(`Link reset kata sandi telah dikirim ke ${email.trim()}. Periksa kotak masuk atau folder spam.`);
+    } catch (x) {
+      setErr((x as Error).message);
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -95,11 +126,38 @@ export default function LoginPage() {
             </>
           ) : (
             <form onSubmit={submit} className="mt-5 space-y-4">
-              <p className="text-sm text-slate-500">Gunakan akun Firebase Authentication yang sudah didaftarkan Owner.</p>
+              <p className="text-sm text-slate-500">Gunakan akun email atau Google yang sudah didaftarkan Owner.</p>
               {(err || error) && <Alert tone="error">{err || error}</Alert>}
+              {notice && <Alert tone="success">{notice}</Alert>}
               <Field label="Email" required><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></Field>
-              <Field label="Kata sandi" required><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" required /></Field>
-              <Button type="submit" loading={busy} className="w-full">Masuk</Button>
+              <Field label="Kata sandi" required>
+                <Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" required />
+              </Field>
+              <div className="-mt-2 flex justify-end">
+                <button
+                  type="button"
+                  disabled={busy || googleBusy || resetBusy}
+                  onClick={handleReset}
+                  className="text-xs font-medium text-kraft-700 hover:underline disabled:opacity-50 dark:text-kraft-400"
+                >
+                  {resetBusy ? 'Mengirim link reset...' : 'Lupa kata sandi?'}
+                </button>
+              </div>
+              <Button type="submit" loading={busy} disabled={googleBusy || resetBusy} className="w-full">Masuk</Button>
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+                <span className="mx-3 shrink-0 text-xs uppercase tracking-wider text-slate-400">atau</span>
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+              </div>
+              <Button type="button" variant="secondary" loading={googleBusy} disabled={busy} onClick={handleGoogle} className="w-full justify-center gap-2.5">
+                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                  <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                </svg>
+                Masuk dengan Google
+              </Button>
               <p className="text-xs text-slate-400">Peran: {Object.values(ROLE_LABEL).join(' · ')}</p>
             </form>
           )}

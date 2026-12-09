@@ -1,15 +1,15 @@
 import { useState } from 'react';
-import { Plus, RotateCcw, Send, Trash2, UserPlus } from 'lucide-react';
+import { KeyRound, Megaphone, Pencil, Plus, RotateCcw, Send, Trash2, UserPlus } from 'lucide-react';
 import type { FingerprintDevice, Holiday, HrSettings, OvertimeTier, Role, TelegramSettings } from '../types';
 import { DEFAULT_SETTINGS, ROLE_LABEL } from '../constants';
 import { fmtDateId } from '../utils/format';
 import { saveHolidays, saveSettings } from '../services/settingsService';
-import { createLoginUser, updateLoginUser, type LoginUserDoc } from '../services/userService';
+import { createLoginUser, sendUserPasswordReset, updateLoginUser, type LoginUserDoc } from '../services/userService';
 import { resetDemo } from '../services/seed';
 import { COL, isDemoMode } from '../services/db';
 import { useCollection } from '../hooks/useCollection';
 import { useHr } from '../hooks/HrProvider';
-import { Alert, Badge, Button, Card, Checkbox, Field, Input, Modal, PageHeader, Select, Spinner, Table, Tabs, Td, Th, useAction } from '@/components/ui';
+import { Alert, Badge, Button, Card, Checkbox, Field, Input, Modal, PageHeader, Select, Spinner, Table, Tabs, Td, Textarea, Th, useAction } from '@/components/ui';
 import { EmployeeSelect, SectionTitle } from '../components/shared';
 
 type Tab = 'general' | 'overtime' | 'leave' | 'penalty' | 'telegram' | 'holidays' | 'users' | 'data';
@@ -175,11 +175,30 @@ export default function SettingsPage() {
 }
 
 function TelegramTab({ tg, canEdit, onChange }: { tg: TelegramSettings; canEdit: boolean; onChange: (patch: Partial<TelegramSettings>) => void }) {
+  const { user } = useHr();
   const { data: devices } = useCollection<FingerprintDevice>(COL.devices);
   const bridgeUrl = devices.find((d) => (d.adapter === 'X100C' || d.adapter === 'HTTP_API') && d.endpoint)?.endpoint ?? '';
   const [endpoint, setEndpoint] = useState('');
-  const [token, setToken] = useState('');
+  const [token, setTokenState] = useState(() => {
+    try {
+      return localStorage.getItem('homypack_x100c_bridge_token') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const setToken = (val: string) => {
+    setTokenState(val);
+    try {
+      if (val) localStorage.setItem('homypack_x100c_bridge_token', val);
+      else localStorage.removeItem('homypack_x100c_bridge_token');
+    } catch {
+      // Abaikan jika storage diblokir
+    }
+  };
   const [testKind, setTestKind] = useState<'morning' | 'evening'>('evening');
+  const [bcTitle, setBcTitle] = useState('');
+  const [bcMsg, setBcMsg] = useState('');
+  const [bcGroup, setBcGroup] = useState(true);
   const { busy, run } = useAction();
   const targetUrl = (endpoint || bridgeUrl).replace(/\/+$/, '');
 
@@ -227,6 +246,7 @@ function TelegramTab({ tg, canEdit, onChange }: { tg: TelegramSettings; canEdit:
         <Checkbox disabled={!canEdit} checked={tg.notifyTap !== false} onChange={(v) => onChange({ notifyTap: v })} label="Notifikasi tap masuk, tap pulang, &amp; tap lembur ke Telegram masing-masing karyawan" />
         <Checkbox disabled={!canEdit} checked={tg.notifyOvertime !== false} onChange={(v) => onChange({ notifyOvertime: v })} label="Notifikasi pengajuan lembur baru, persetujuan Owner, &amp; verifikasi" />
         <Checkbox disabled={!canEdit} checked={tg.notifyLeave !== false} onChange={(v) => onChange({ notifyLeave: v })} label="Notifikasi pengajuan &amp; keputusan izin, sakit, dan cuti" />
+        <Checkbox disabled={!canEdit} checked={tg.broadcastLeaveToEmployees !== false} onChange={(v) => onChange({ broadcastLeaveToEmployees: v })} label="Broadcast pengumuman ke semua karyawan saat izin, sakit, atau cuti disetujui" />
         <Checkbox disabled={!canEdit} checked={tg.notifyPayroll !== false} onChange={(v) => onChange({ notifyPayroll: v })} label="Notifikasi gajian / payroll (diajukan, disetujui Owner, dibayar)" />
       </Card>
 
@@ -269,22 +289,68 @@ function TelegramTab({ tg, canEdit, onChange }: { tg: TelegramSettings; canEdit:
           </Button>
         </div>
       </Card>
+
+      <Card className="space-y-3">
+        <SectionTitle>Broadcast Pengumuman ke Karyawan</SectionTitle>
+        <p className="text-xs text-slate-500">Kirim pengumuman langsung ke seluruh karyawan aktif yang Telegram-nya tertaut (atau ketik <code>/pengumuman pesan</code> dari Telegram Owner).</p>
+        <Field label="Judul Pengumuman (opsional)">
+          <Input value={bcTitle} onChange={(e) => setBcTitle(e.target.value)} placeholder="Contoh: Libur Nasional / Perubahan Jam Masuk" />
+        </Field>
+        <Field label="Isi Pengumuman" required>
+          <Textarea rows={3} value={bcMsg} onChange={(e) => setBcMsg(e.target.value)} placeholder="Tulis pesan pengumuman untuk seluruh karyawan..." />
+        </Field>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Checkbox checked={bcGroup} onChange={setBcGroup} label="Kirim juga ke Grup / Chat Owner" />
+          <Button
+            variant="accent"
+            icon={<Megaphone className="h-4 w-4" />}
+            loading={busy}
+            disabled={!targetUrl || !bcMsg.trim()}
+            onClick={() => run(async () => {
+              const res = await fetch(`${targetUrl}/telegram/broadcast`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {}),
+                },
+                body: JSON.stringify({
+                  title: bcTitle.trim(),
+                  message: bcMsg.trim(),
+                  actorId: user.uid,
+                  actorName: user.displayName,
+                  includeGroup: bcGroup,
+                  groupChatId: tg.chatId.trim() || undefined,
+                }),
+              });
+              const body = await res.json().catch(() => ({}));
+              if (!res.ok || body.ok === false) throw new Error(body.error || `Bridge menjawab HTTP ${res.status}`);
+              setBcTitle('');
+              setBcMsg('');
+              return body;
+            }, 'Pengumuman berhasil dikirim ke Telegram karyawan')}
+          >
+            Kirim Pengumuman
+          </Button>
+        </div>
+      </Card>
     </div>
   );
 }
 
 function UsersTab() {
-  const { user, employees, deptName } = useHr();
+  const { user, employees, departments, deptName } = useHr();
   const { data, loading } = useCollection<LoginUserDoc>(COL.users);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ displayName: '', email: '', password: '', role: 'ADMIN_HR' as Role, employeeId: '' });
+  const [editing, setEditing] = useState<LoginUserDoc | null>(null);
+  const [form, setForm] = useState({ displayName: '', email: '', password: '', role: 'ADMIN_HR' as Role, employeeId: '', departmentId: '' });
+  const [editForm, setEditForm] = useState({ displayName: '', role: 'ADMIN_HR' as Role, employeeId: '', departmentId: '' });
   const { busy, run } = useAction();
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-slate-500">Kelola akun login HR &amp; Payroll. Hanya Owner yang dapat menambah atau menonaktifkan akun.</p>
-        <Button icon={<UserPlus className="h-4 w-4" />} onClick={() => { setForm({ displayName: '', email: '', password: '', role: 'ADMIN_HR', employeeId: '' }); setOpen(true); }}>Tambah Pengguna</Button>
+        <p className="text-sm text-slate-500">Kelola akun login HR &amp; Payroll. Hanya Owner yang dapat menambah, mengubah, atau menonaktifkan akun.</p>
+        <Button icon={<UserPlus className="h-4 w-4" />} onClick={() => { setForm({ displayName: '', email: '', password: '', role: 'ADMIN_HR', employeeId: '', departmentId: '' }); setOpen(true); }}>Tambah Pengguna</Button>
       </div>
       <Card pad={false}>
         {loading ? <Spinner /> : (
@@ -302,11 +368,33 @@ function UsersTab() {
                     <Td className="text-xs text-slate-500">{emp ? `${emp.fullName} (${deptName(emp.departmentId)})` : u.departmentId ? deptName(u.departmentId) : '—'}</Td>
                     <Td>{active ? <Badge tone="green">Aktif</Badge> : <Badge tone="red">Nonaktif</Badge>}</Td>
                     <Td right>
-                      {u.id !== user.uid && (
-                        <Button size="sm" variant="secondary" loading={busy} onClick={() => run(() => updateLoginUser(user, u.id, { active: !active }), active ? 'Akun dinonaktifkan' : 'Akun diaktifkan')}>
-                          {active ? 'Nonaktifkan' : 'Aktifkan'}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<Pencil className="h-3.5 w-3.5" />}
+                          onClick={() => {
+                            setEditing(u);
+                            setEditForm({ displayName: u.displayName, role: u.role, employeeId: u.employeeId ?? '', departmentId: u.departmentId ?? '' });
+                          }}
+                        >
+                          Edit
                         </Button>
-                      )}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<KeyRound className="h-3.5 w-3.5" />}
+                          loading={busy}
+                          onClick={() => confirm(`Kirim link reset password ke ${u.email}?`) && run(() => sendUserPasswordReset(user, u.id, u.email), `Link reset password dikirim ke ${u.email}`)}
+                        >
+                          Reset PW
+                        </Button>
+                        {u.id !== user.uid && (
+                          <Button size="sm" variant="secondary" loading={busy} onClick={() => run(() => updateLoginUser(user, u.id, { active: !active }), active ? 'Akun dinonaktifkan' : 'Akun diaktifkan')}>
+                            {active ? 'Nonaktifkan' : 'Aktifkan'}
+                          </Button>
+                        )}
+                      </div>
                     </Td>
                   </tr>
                 );
@@ -315,6 +403,51 @@ function UsersTab() {
           </Table>
         )}
       </Card>
+
+      {editing && (
+        <Modal
+          open
+          onClose={() => setEditing(null)}
+          title="Edit Pengguna Login"
+          subtitle={editing.email}
+          footer={<><Button variant="secondary" onClick={() => setEditing(null)}>Batal</Button><Button loading={busy} onClick={async () => {
+            const emp = editForm.employeeId ? employees.find((e) => e.id === editForm.employeeId) : null;
+            const ok = await run(() => updateLoginUser(user, editing.id, {
+              displayName: editForm.displayName,
+              role: editing.id === user.uid ? editing.role : editForm.role,
+              employeeId: emp?.id ?? null,
+              departmentId: editForm.departmentId || emp?.departmentId || null,
+            }).then(() => true), 'Data pengguna diperbarui');
+            if (ok) setEditing(null);
+          }}>Simpan Perubahan</Button></>}
+        >
+          <div className="space-y-4">
+            <Field label="Nama" required><Input value={editForm.displayName} onChange={(e) => setEditForm({ ...editForm, displayName: e.target.value })} /></Field>
+            <Field label="Email" hint="Email login Firebase Auth tidak diubah dari sini.">
+              <Input value={editing.email} disabled />
+            </Field>
+            <Field label="Role / Peran" required hint={editing.id === user.uid ? 'Role akun yang sedang login tidak dapat diubah sendiri.' : undefined}>
+              <Select disabled={editing.id === user.uid} value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value as Role })}>
+                {(Object.keys(ROLE_LABEL) as Role[]).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+              </Select>
+            </Field>
+            <Field label="Tautkan ke Profil Karyawan (opsional)" hint="Disarankan untuk role Karyawan / Kepala Bagian agar absensi & slip gaji langsung terhubung.">
+              <EmployeeSelect employees={employees} value={editForm.employeeId} onChange={(id) => {
+                const emp = employees.find((e) => e.id === id);
+                setEditForm({ ...editForm, employeeId: id, departmentId: emp?.departmentId ?? editForm.departmentId, displayName: editForm.displayName || emp?.fullName || '' });
+              }} placeholder="— Tidak ditautkan —" />
+            </Field>
+            {editForm.role === 'KEPALA_BAGIAN' && (
+              <Field label="Cakupan Departemen" hint="Kosongkan untuk melihat absensi semua departemen.">
+                <Select value={editForm.departmentId} onChange={(e) => setEditForm({ ...editForm, departmentId: e.target.value })}>
+                  <option value="">— Semua Departemen —</option>
+                  {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </Select>
+              </Field>
+            )}
+          </div>
+        </Modal>
+      )}
 
       {open && (
         <Modal
@@ -329,7 +462,7 @@ function UsersTab() {
               password: form.password,
               role: form.role,
               employeeId: emp?.id ?? null,
-              departmentId: emp?.departmentId ?? null,
+              departmentId: form.departmentId || emp?.departmentId || null,
             }).then(() => true), 'Pengguna berhasil dibuat');
             if (ok) setOpen(false);
           }}>Buat Akun</Button></>}
@@ -346,9 +479,17 @@ function UsersTab() {
             <Field label="Tautkan ke Profil Karyawan (opsional)" hint="Disarankan untuk role Karyawan / Kepala Bagian agar absensi & slip gaji langsung terhubung.">
               <EmployeeSelect employees={employees} value={form.employeeId} onChange={(id) => {
                 const emp = employees.find((e) => e.id === id);
-                setForm({ ...form, employeeId: id, displayName: form.displayName || emp?.fullName || '' });
+                setForm({ ...form, employeeId: id, departmentId: emp?.departmentId ?? form.departmentId, displayName: form.displayName || emp?.fullName || '' });
               }} placeholder="— Tidak ditautkan —" />
             </Field>
+            {form.role === 'KEPALA_BAGIAN' && (
+              <Field label="Cakupan Departemen" hint="Kosongkan untuk melihat absensi semua departemen.">
+                <Select value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })}>
+                  <option value="">— Semua Departemen —</option>
+                  {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </Select>
+              </Field>
+            )}
           </div>
         </Modal>
       )}

@@ -177,6 +177,7 @@ export interface TelegramSettings {
   notifyTap?: boolean;
   notifyOvertime?: boolean;
   notifyLeave?: boolean;
+  broadcastLeaveToEmployees?: boolean;
   notifyPayroll?: boolean;
 }
 
