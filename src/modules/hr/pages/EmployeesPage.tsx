@@ -4,7 +4,7 @@ import type { Employee } from '../types';
 import { BANKS } from '../constants';
 import { validateEmployee } from '../engine/validators';
 import { fmtDateId, fmtDateTime, idr } from '../utils/format';
-import { changeWage, createEmployee, setEmployeeActive, updateEmployee } from '../services/employeeService';
+import { changeWage, createEmployee, nextAvailableFingerprintPin, setEmployeeActive, updateEmployee } from '../services/employeeService';
 import { buildPortalUrl, ensureAllEmployeePortals, getOrCreatePortal, regeneratePortal, revokePortal, type EmployeePortal } from '../services/portalService';
 import { useHr } from '../hooks/HrProvider';
 import { FileInput, KeyVal, SearchInput, SectionTitle } from '../components/shared';
@@ -19,7 +19,10 @@ interface FormState {
   departmentId: string;
   startDate: string;
   fingerprintId: string;
+  attendanceMethod: 'DEVICE' | 'TELEGRAM';
   telegramChatId: string;
+  customStartTime: string;
+  customEndTime: string;
   dailyWage: string;
   bankName: string;
   accountNumber: string;
@@ -27,10 +30,10 @@ interface FormState {
   photoUrl: string | null;
 }
 
-const blank = (dept: string): FormState => ({ fullName: '', phone: '', address: '', position: '', departmentId: dept, startDate: todayWib(), fingerprintId: '', telegramChatId: '', dailyWage: '', bankName: 'BCA', accountNumber: '', accountName: '', photoUrl: null });
+const blank = (dept: string, fingerprintId = ''): FormState => ({ fullName: '', phone: '', address: '', position: '', departmentId: dept, startDate: todayWib(), fingerprintId, attendanceMethod: 'DEVICE', telegramChatId: '', customStartTime: '', customEndTime: '', dailyWage: '', bankName: 'BCA', accountNumber: '', accountName: '', photoUrl: null });
 
 export default function EmployeesPage() {
-  const { user, can, employees, departments, deptName } = useHr();
+  const { user, can, employees, departments, deptName, schedule } = useHr();
   const [q, setQ] = useState('');
   const [dept, setDept] = useState('');
   const [status, setStatus] = useState<'active' | 'inactive' | 'all'>('active');
@@ -60,7 +63,7 @@ export default function EmployeesPage() {
         actions={canWrite && (
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" icon={<Link2 className="h-4 w-4" />} onClick={() => setAllPortals(true)}>Link Semua Karyawan</Button>
-            <Button icon={<Plus className="h-4 w-4" />} onClick={() => setForm({ id: null, data: blank(departments[0]?.id ?? '') })}>Tambah Karyawan</Button>
+            <Button icon={<Plus className="h-4 w-4" />} onClick={() => setForm({ id: null, data: blank(departments[0]?.id ?? '', nextAvailableFingerprintPin(employees.map((e) => e.fingerprintId))) })}>Tambah Karyawan</Button>
           </div>
         )}
       />
@@ -92,7 +95,11 @@ export default function EmployeesPage() {
                       <Td>{e.position}</Td>
                       <Td>{deptName(e.departmentId)}</Td>
                       <Td>{fmtDateId(e.startDate)}</Td>
-                      <Td>{e.fingerprintId || <Badge tone="amber">Belum diisi</Badge>}</Td>
+                      <Td>
+                        {e.attendanceMethod === 'TELEGRAM'
+                          ? <Badge tone="blue">Telegram{e.fingerprintId ? ` · #${e.fingerprintId}` : ''}</Badge>
+                          : (e.fingerprintId || <Badge tone="amber">Belum diisi</Badge>)}
+                      </Td>
                       {showWage && <Td right>{e.hasCompensation ? idr(e.dailyWage) : '—'}</Td>}
                       <Td>{e.active ? <Badge tone="green">Aktif</Badge> : <Badge tone="gray">Nonaktif</Badge>}</Td>
                       <Td right><Button variant="ghost" size="sm" onClick={(ev) => { ev.stopPropagation(); setDetailId(e.id); }}>Detail</Button></Td>
@@ -126,7 +133,7 @@ export default function EmployeesPage() {
           <>
             {detail.active && <Button variant="secondary" icon={<Link2 className="h-4 w-4" />} onClick={() => setPortalFor(detail)}>Link Pengajuan</Button>}
             {can('wage.change') && detail.active && <Button variant="secondary" icon={<Banknote className="h-4 w-4" />} onClick={() => setWageFor(detail)}>Ubah Upah</Button>}
-            <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={() => setForm({ id: detail.id, data: { fullName: detail.fullName, phone: detail.phone, address: detail.address, position: detail.position, departmentId: detail.departmentId, startDate: detail.startDate, fingerprintId: detail.fingerprintId, telegramChatId: detail.telegramChatId ?? '', dailyWage: String(detail.dailyWage), bankName: detail.bank?.bankName ?? 'BCA', accountNumber: detail.bank?.accountNumber ?? '', accountName: detail.bank?.accountName ?? '', photoUrl: detail.photoUrl ?? null } })}>Edit</Button>
+            <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={() => setForm({ id: detail.id, data: { fullName: detail.fullName, phone: detail.phone, address: detail.address, position: detail.position, departmentId: detail.departmentId, startDate: detail.startDate, fingerprintId: detail.fingerprintId, attendanceMethod: detail.attendanceMethod === 'TELEGRAM' ? 'TELEGRAM' : 'DEVICE', telegramChatId: detail.telegramChatId ?? '', customStartTime: detail.customStartTime ?? '', customEndTime: detail.customEndTime ?? '', dailyWage: String(detail.dailyWage), bankName: detail.bank?.bankName ?? 'BCA', accountNumber: detail.bank?.accountNumber ?? '', accountName: detail.bank?.accountName ?? '', photoUrl: detail.photoUrl ?? null } })}>Edit</Button>
             {detail.active ? <Button variant="danger" icon={<UserX className="h-4 w-4" />} onClick={() => setDeactFor(detail)}>Nonaktifkan</Button> : <ReactivateButton emp={detail} />}
           </>
         )}
@@ -144,9 +151,15 @@ export default function EmployeesPage() {
             <dl className="grid grid-cols-2 gap-4">
               <KeyVal label="ID Karyawan">{detail.code}</KeyVal>
               <KeyVal label="ID Mesin Fingerprint">{detail.fingerprintId || '—'}</KeyVal>
+              <KeyVal label="Metode Absensi">{detail.attendanceMethod === 'TELEGRAM' ? <Badge tone="blue">Telegram (Tanpa Mesin)</Badge> : 'Mesin Fingerprint (X100-C)'}</KeyVal>
               <KeyVal label="Telegram Chat ID">{detail.telegramChatId || '—'}</KeyVal>
               <KeyVal label="Nomor Telepon">{detail.phone}</KeyVal>
               <KeyVal label="Mulai Bekerja">{fmtDateId(detail.startDate)}</KeyVal>
+              <KeyVal label="Jadwal Kerja">
+                {detail.customStartTime || detail.customEndTime
+                  ? <Badge tone="blue">Khusus: {detail.customStartTime || schedule.startTime}–{detail.customEndTime || schedule.endTime} WIB</Badge>
+                  : `Ikut jadwal utama (${schedule.startTime}–${schedule.endTime})`}
+              </KeyVal>
               <KeyVal label="Alamat" className="col-span-2">{detail.address || '—'}</KeyVal>
               {showWage && <KeyVal label="Upah Harian Saat Ini">{detail.hasCompensation ? idr(detail.dailyWage) : '—'}</KeyVal>}
               {showWage && <KeyVal label="Rekening Pembayaran">{detail.bank?.accountNumber ? `${detail.bank.bankName} ${detail.bank.accountNumber} a.n. ${detail.bank.accountName}` : '—'}</KeyVal>}
@@ -297,7 +310,7 @@ function ReactivateButton({ emp }: { emp: Employee }) {
 }
 
 function EmployeeForm({ state, onClose }: { state: { id: string | null; data: FormState }; onClose: () => void }) {
-  const { user, departments, employees } = useHr();
+  const { user, departments, employees, schedule } = useHr();
   const [f, setF] = useState(state.data);
   const [errs, setErrs] = useState<string[]>([]);
   const { busy, run } = useAction();
@@ -306,7 +319,7 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
 
   const submit = async () => {
     const bank = f.accountNumber ? { bankName: f.bankName, accountNumber: f.accountNumber, accountName: f.accountName || f.fullName } : null;
-    const input = { fullName: f.fullName, phone: f.phone, address: f.address, position: f.position, departmentId: f.departmentId, startDate: f.startDate, fingerprintId: f.fingerprintId, telegramChatId: f.telegramChatId || null, dailyWage: Number(f.dailyWage || 0), bank, photoUrl: f.photoUrl };
+    const input = { fullName: f.fullName, phone: f.phone, address: f.address, position: f.position, departmentId: f.departmentId, startDate: f.startDate, fingerprintId: f.fingerprintId, attendanceMethod: f.attendanceMethod, telegramChatId: f.telegramChatId || null, customStartTime: f.customStartTime || null, customEndTime: f.customEndTime || null, dailyWage: Number(f.dailyWage || 0), bank, photoUrl: f.photoUrl };
     const v = validateEmployee(input);
     if (!editing && !(Number(f.dailyWage) > 0)) v.push('Upah harian wajib diisi.');
     setErrs(v);
@@ -340,6 +353,12 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
           <Field label="Departemen" required>
             <Select value={f.departmentId} onChange={(e) => set('departmentId', e.target.value)}>{departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select>
           </Field>
+          <Field label="Metode Absensi" hint="Pilih Telegram jika karyawan bekerja di lokasi tanpa mesin fingerprint.">
+            <Select value={f.attendanceMethod} onChange={(e) => set('attendanceMethod', e.target.value as 'DEVICE' | 'TELEGRAM')}>
+              <option value="DEVICE">Mesin Fingerprint (X100-C)</option>
+              <option value="TELEGRAM">Telegram (Tanpa Mesin)</option>
+            </Select>
+          </Field>
           <Field label="ID karyawan di mesin fingerprint" hint="PIN/User ID di perangkat. Harus unik." error={dupFp ? 'ID ini sudah dipakai karyawan aktif lain.' : undefined}>
             <Input value={f.fingerprintId} onChange={(e) => set('fingerprintId', e.target.value)} />
           </Field>
@@ -356,6 +375,24 @@ function EmployeeForm({ state, onClose }: { state: { id: string | null; data: Fo
           <Field label="Upah harian (Rp)" required={!editing} hint={editing ? 'Ubah upah lewat tombol "Ubah Upah" (khusus Owner, tercatat di riwayat).' : 'Tercatat sebagai upah awal di riwayat.'}>
             <Input type="number" min={0} value={f.dailyWage} onChange={(e) => set('dailyWage', e.target.value)} disabled={editing} />
           </Field>
+        </div>
+        <div className="rounded-lg border border-slate-200 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Jam Kerja Khusus / Spesial (opsional)</p>
+            {(f.customStartTime || f.customEndTime) && (
+              <button type="button" className="text-xs text-kraft-700 hover:underline dark:text-kraft-400" onClick={() => { set('customStartTime', ''); set('customEndTime', ''); }}>
+                Reset ke jadwal utama
+              </button>
+            )}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Jam masuk khusus" hint={`Kosongkan = ikut utama (${schedule.startTime})`}>
+              <Input type="time" value={f.customStartTime} onChange={(e) => set('customStartTime', e.target.value)} />
+            </Field>
+            <Field label="Jam pulang khusus" hint={`Kosongkan = ikut utama (${schedule.endTime})`}>
+              <Input type="time" value={f.customEndTime} onChange={(e) => set('customEndTime', e.target.value)} />
+            </Field>
+          </div>
         </div>
         <div className="rounded-lg border border-slate-200 p-3">
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Rekening pembayaran (opsional)</p>

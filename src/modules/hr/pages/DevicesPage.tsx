@@ -383,7 +383,12 @@ function UserSyncTab() {
         )}
         {pushReport && (
           <Alert tone={pushReport.errors.length ? 'warning' : 'success'} title="Hasil Sinkronisasi ERP → Mesin">
-            <p>{pushReport.pushed} karyawan didorong ke mesin · {pushReport.removed} akses nonaktif dihapus · {pushReport.skipped} karyawan aktif belum memiliki ID Fingerprint.</p>
+            <p>
+              {pushReport.pushed} karyawan didorong ke mesin
+              {pushReport.assigned > 0 ? ` (${pushReport.assigned} diberi ID Fingerprint otomatis)` : ''}
+              {' · '}{pushReport.removed} akses nonaktif dihapus
+              {pushReport.skipped > 0 ? ` · ${pushReport.skipped} gagal diberi PIN` : ''}.
+            </p>
             {pushReport.errors.length > 0 && <p className="mt-1 text-xs">{pushReport.errors.join(' | ')}</p>}
           </Alert>
         )}

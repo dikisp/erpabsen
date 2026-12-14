@@ -143,8 +143,23 @@ export function classifyPunches(logs: AttendanceLog[], schedule: WorkSchedule, d
   return out.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 }
 
+/** Mengembalikan jadwal efektif karyawan (menggunakan jam khusus jika diisi, atau jadwal utama perusahaan). */
+export function resolveEmployeeSchedule(
+  base: WorkSchedule,
+  emp: Pick<Employee, 'customStartTime' | 'customEndTime'>,
+  dayCutoffHour = 5,
+): WorkSchedule {
+  const customIn = emp.customStartTime?.trim() || '';
+  const customOut = emp.customEndTime?.trim() || '';
+  if (!customIn && !customOut) return base;
+  const startTime = /^\d{2}:\d{2}$/.test(customIn) ? customIn : base.startTime;
+  const endTime = /^\d{2}:\d{2}$/.test(customOut) ? customOut : base.endTime;
+  const merged: WorkSchedule = { ...base, startTime, endTime, sessions: undefined };
+  return { ...merged, sessions: resolveSessionWindows(merged, dayCutoffHour) };
+}
+
 export interface DeriveInput {
-  employee: Pick<Employee, 'id' | 'fullName' | 'departmentId' | 'startDate' | 'endDate'>;
+  employee: Pick<Employee, 'id' | 'fullName' | 'departmentId' | 'startDate' | 'endDate' | 'customStartTime' | 'customEndTime'>;
   date: string;
   logs: AttendanceLog[]; // log milik karyawan & tanggal bisnis ini
   corrections: AttendanceCorrection[]; // koreksi APPROVED untuk tanggal ini
@@ -157,7 +172,9 @@ export interface DeriveInput {
 }
 
 export function deriveDay(i: DeriveInput): AttendanceRecord {
-  const { employee, date, schedule, settings } = i;
+  const { employee, settings } = i;
+  const date = i.date;
+  const schedule = resolveEmployeeSchedule(i.schedule, employee, settings.dayCutoffHour);
   const dayType = getDayType(date, schedule, i.holidays);
   const now = toWib(i.nowIso);
   const punches = classifyPunches(i.logs, schedule, settings.dayCutoffHour);

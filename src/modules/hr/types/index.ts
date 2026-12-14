@@ -61,7 +61,10 @@ export interface EmployeeProfile {
   endDate?: string | null;
   active: boolean;
   fingerprintId: string;
+  attendanceMethod?: 'DEVICE' | 'TELEGRAM' | null; // DEVICE = mesin X100-C (default), TELEGRAM = absen via bot Telegram
   telegramChatId?: string | null;
+  customStartTime?: string | null; // HH:mm WIB (opsional; kosong = ikut jadwal utama)
+  customEndTime?: string | null; // HH:mm WIB (opsional; kosong = ikut jadwal utama)
   createdAt?: string;
   updatedAt?: string;
 }

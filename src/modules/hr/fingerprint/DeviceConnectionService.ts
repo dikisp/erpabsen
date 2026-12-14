@@ -1,12 +1,13 @@
 import { assertCan } from '../auth/permissions';
 import { todayWib } from '../engine/dateUtils';
 import { audit } from '../services/common';
-import { createEmployee, updateEmployee } from '../services/employeeService';
+import { assignFingerprintPin, createEmployee, nextAvailableFingerprintPin, updateEmployee } from '../services/employeeService';
 import type { Department, DeviceUser, Employee, FingerprintDevice, HrUser } from '../types';
 import { X100CAdapter, type X100CDeviceInfo } from './X100CAdapter';
 
 export interface TwoWaySyncReport {
   pushed: number;
+  assigned: number;
   removed: number;
   skipped: number;
   errors: string[];
@@ -69,17 +70,31 @@ export async function syncEmployeesToDevice(
   const adapter = createX100CAdapter(device, opts.token);
   const existing = await adapter.listUsers();
   const byPin = new Map(existing.map((u) => [u.pin, u]));
+  const usedPins = new Set<string>([
+    ...employees.map((e) => normPin(e.fingerprintId)).filter(Boolean),
+    ...existing.map((u) => normPin(u.pin)).filter(Boolean),
+  ]);
 
   let pushed = 0;
+  let assigned = 0;
   let removed = 0;
   let skipped = 0;
   const errors: string[] = [];
 
   for (const emp of employees) {
-    const pin = (emp.fingerprintId ?? '').trim();
+    let pin = (emp.fingerprintId ?? '').trim();
     if (!pin) {
-      if (emp.active) skipped++;
-      continue;
+      if (!emp.active) continue;
+      try {
+        pin = nextAvailableFingerprintPin(usedPins);
+        usedPins.add(pin);
+        await assignFingerprintPin(actor, emp.id, pin);
+        assigned++;
+      } catch (e) {
+        skipped++;
+        errors.push(`Auto-PIN ${emp.fullName}: ${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
     }
     if (emp.active) {
       try {
@@ -107,9 +122,9 @@ export async function syncEmployeesToDevice(
     'DEVICE_USERS_PUSH',
     'fingerprint_devices',
     device.id,
-    `Sinkron ERP → ${device.name}: ${pushed} didorong, ${removed} dinonaktifkan di mesin, ${skipped} tanpa PIN${errors.length ? `, ${errors.length} gagal` : ''}`,
+    `Sinkron ERP → ${device.name}: ${pushed} didorong${assigned ? ` (${assigned} PIN otomatis)` : ''}, ${removed} dinonaktifkan di mesin, ${skipped} tanpa PIN${errors.length ? `, ${errors.length} gagal` : ''}`,
   );
-  return { pushed, removed, skipped, errors };
+  return { pushed, assigned, removed, skipped, errors };
 }
 
 export async function removeUserFromDevice(

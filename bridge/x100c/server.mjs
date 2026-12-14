@@ -798,6 +798,23 @@ function getCheckOutStartMin(schedule) {
   return Math.max(startMin + 60, endMin - 15);
 }
 
+function getStartMin(schedule) {
+  const [sh, sm] = String(schedule?.startTime || '09:00').split(':').map(Number);
+  return (Number.isNaN(sh) ? 9 : sh) * 60 + (Number.isNaN(sm) ? 0 : sm);
+}
+
+function resolveEmpSchedule(baseSchedule, emp) {
+  const cin = String(emp?.customStartTime || '').trim();
+  const cout = String(emp?.customEndTime || '').trim();
+  if (!cin && !cout) return baseSchedule;
+  return {
+    ...baseSchedule,
+    startTime: /^\d{2}:\d{2}$/.test(cin) ? cin : baseSchedule?.startTime || '09:00',
+    endTime: /^\d{2}:\d{2}$/.test(cout) ? cout : baseSchedule?.endTime || '21:00',
+    sessions: undefined,
+  };
+}
+
 function effectivePunchType(l) {
   if (l?.source === 'DEVICE' && l?.type === 'CLOCK_IN') return 'PUNCH';
   return l?.type || 'PUNCH';
@@ -1092,6 +1109,9 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
         continue;
       }
 
+      const empSch = resolveEmpSchedule(schedule, e);
+      const empStartMin = getStartMin(empSch);
+      const empOutStartMin = getCheckOutStartMin(empSch);
       const empTaps = tapsByEmp.get(e.id) || [];
       let tapIn = null;
       let tapOut = null;
@@ -1102,7 +1122,7 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
         if (expOut) {
           tapOut = expOut;
         } else {
-          const firstOutWin = empTaps.find((t) => t.type === 'PUNCH' && t.min >= checkOutStartMin);
+          const firstOutWin = empTaps.find((t) => t.type === 'PUNCH' && t.min >= empOutStartMin);
           if (firstOutWin) tapOut = firstOutWin;
         }
       }
@@ -1116,7 +1136,7 @@ async function buildDailyTelegramReport(fsDb, kind, settings) {
         if (r?.clockIn && r.status === 'LATE' && r.lateMinutes > 0) {
           lateMin = r.lateMinutes;
         } else if (tapIn) {
-          const diff = tapIn.min - startMin;
+          const diff = tapIn.min - empStartMin;
           if (diff > lateTol) lateMin = diff;
         }
         if (lateMin > 0) lateList.push({ name, minutes: lateMin });
@@ -1282,6 +1302,9 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
     const empLogs = logsByEmp.get(emp.id) || [];
     if (dayType !== 'WORKDAY' && !lv && empLogs.length === 0) continue;
 
+    const empSch = resolveEmpSchedule(schedule, emp);
+    const empStartMin = getStartMin(empSch);
+    const empOutStartMin = getCheckOutStartMin(empSch);
     let clockIn = null;
     let clockOut = null;
     if (empLogs.length > 0) {
@@ -1291,7 +1314,7 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
       if (explicitOut) {
         clockOut = explicitOut.timestamp;
       } else {
-        const firstOutWin = empLogs.find((t) => t.type === 'PUNCH' && t.min >= checkOutStartMin);
+        const firstOutWin = empLogs.find((t) => t.type === 'PUNCH' && t.min >= empOutStartMin);
         if (firstOutWin) clockOut = firstOutWin.timestamp;
       }
     }
@@ -1308,7 +1331,7 @@ async function verifyAttendanceDateFromTelegram(fsDb, date, actorId, actorName) 
     } else {
       const inW = new Date(Date.parse(clockIn) + 7 * 3600_000);
       const inMin = inW.getUTCHours() * 60 + inW.getUTCMinutes();
-      lateMinutes = Math.max(0, inMin - startMin - lateTol) > 0 ? Math.max(0, inMin - startMin) : 0;
+      lateMinutes = Math.max(0, inMin - empStartMin - lateTol) > 0 ? Math.max(0, inMin - empStartMin) : 0;
       if (!clockOut) {
         status = date < today ? 'INCOMPLETE' : lateMinutes > 0 ? 'LATE' : 'PRESENT';
         if (status === 'INCOMPLETE') incomplete++;
@@ -1425,7 +1448,8 @@ function startTelegramScheduler(fsDb) {
       const targets = [];
       if (tg.morningEnabled && tg.morningTime === hhmm) targets.push('morning');
       if (tg.eveningEnabled && tg.eveningTime === hhmm) targets.push('evening');
-      if (!targets.length) return;
+      const send07Prompt = hhmm === '07:00';
+      if (!targets.length && !send07Prompt) return;
 
       const stateRef = fsDb.collection('hr_settings').doc('telegram_state');
       const stateSnap = await stateRef.get().catch(() => null);
@@ -1442,6 +1466,37 @@ function startTelegramScheduler(fsDb) {
         });
         await stateRef.set({ [key]: new Date().toISOString() }, { merge: true }).catch(() => undefined);
         console.log(`[Telegram] Laporan ${kind} (${date} ${hhmm} WIB) terkirim.`);
+      }
+
+      if (send07Prompt) {
+        const promptKey = `${date}_tg_prompt_0700`;
+        if (!sentMemory.has(promptKey) && !stateData[promptKey]) {
+          sentMemory.add(promptKey);
+          const { empInfoById } = await getCachedEmployeeMaps(fsDb);
+          const lvSnap = await fsDb.collection('leave_requests').where('endDate', '>=', date).get().catch(() => null);
+          const onLeaveIds = new Set(
+            (lvSnap ? lvSnap.docs.map((d) => d.data()) : [])
+              .filter((l) => l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date)
+              .map((l) => l.employeeId),
+          );
+          let sent = 0;
+          for (const [empId, info] of empInfoById.entries()) {
+            if (!info.active || info.attendanceMethod !== 'TELEGRAM' || !info.telegramChatId || onLeaveIds.has(empId)) continue;
+            const msg = [
+              `☀️ <b>Selamat pagi, ${escHtml(info.name)}!</b>`,
+              `📅 ${escHtml(fmtIndoDate(date))}`,
+              '',
+              'Silakan tekan tombol di bawah saat sudah tiba di tempat kerja untuk mencatat absen masuk:',
+            ].join('\n');
+            await sendTelegramMessage(msg, info.telegramChatId, {
+              parse_mode: 'HTML',
+              reply_markup: { inline_keyboard: [[{ text: '🟢 Tap Absen Masuk Sekarang', callback_data: 'emp_tap:PUNCH' }]] },
+            }).catch((e) => console.error(`[Telegram] Gagal kirim prompt 07:00 ke ${info.name}:`, formatErr(e)));
+            sent++;
+          }
+          await stateRef.set({ [promptKey]: new Date().toISOString() }, { merge: true }).catch(() => undefined);
+          if (sent > 0) console.log(`[Telegram] Prompt absen pagi 07:00 WIB terkirim ke ${sent} karyawan Telegram.`);
+        }
       }
     } catch (err) {
       console.error('[Telegram] Gagal kirim laporan terjadwal:', formatErr(err));
@@ -1463,6 +1518,15 @@ const TELEGRAM_MENU_KEYBOARD = {
 const EMPLOYEE_MENU_KEYBOARD = {
   keyboard: [
     [{ text: '/cekabsen' }, { text: '/menu' }],
+    [{ text: '/ajukanlembur' }, { text: '/ajukanizin' }],
+    [{ text: '/riwayatlembur' }, { text: '/riwayatizin' }],
+  ],
+  resize_keyboard: true,
+};
+
+const EMPLOYEE_TG_ATT_MENU_KEYBOARD = {
+  keyboard: [
+    [{ text: '/absen' }, { text: '/cekabsen' }, { text: '/menu' }],
     [{ text: '/ajukanlembur' }, { text: '/ajukanizin' }],
     [{ text: '/riwayatlembur' }, { text: '/riwayatizin' }],
   ],
@@ -1561,10 +1625,11 @@ function startTelegramBotListener(fsDb) {
     const movedNote = prevOwners.length
       ? `\nℹ️ Tautan lama (${prevOwners.map((p) => p.fullName || p.code).join(', ')}) otomatis dilepas (1 Chat ID = 1 karyawan).`
       : '';
+    const kb = emp.attendanceMethod === 'TELEGRAM' ? EMPLOYEE_TG_ATT_MENU_KEYBOARD : EMPLOYEE_MENU_KEYBOARD;
     await sendTelegramMessage(
       `✅ Terdaftar! Halo ${emp.fullName} (${emp.code}).\nMulai sekarang notifikasi tap masuk, pulang, & lembur Anda akan dikirim ke Telegram ini.${movedNote}\n\nKetik /menu untuk membuka menu pengajuan & riwayat.`,
       cleanChatId,
-      { reply_markup: EMPLOYEE_MENU_KEYBOARD },
+      { reply_markup: kb },
     );
     console.log(`[TelegramBot] Auto-daftar: ${emp.fullName} (${emp.code}) → chatId=${cleanChatId}`);
   };
@@ -1572,17 +1637,141 @@ function startTelegramBotListener(fsDb) {
   const otDrafts = new Map();
   const leaveDrafts = new Map();
 
+  const tgTapCooldown = new Map();
+
   const sendEmployeeMenu = async (chatId, emp) => {
+    const canTgAbsen = emp.attendanceMethod === 'TELEGRAM';
     const text = [
       `👋 Halo <b>${escHtml(emp.fullName)}</b> (${escHtml(emp.code)}) — Menu Karyawan:`,
       '',
+      ...(canTgAbsen ? ['• /absen — Tap absen masuk / pulang via Telegram'] : []),
       '• /cekabsen — Cek status absen masuk &amp; pulang hari ini',
       '• /ajukanlembur — Ajukan lembur (pilih jam &amp; keterangan)',
       '• /ajukanizin — Ajukan Izin, Sakit, atau Cuti',
       '• /riwayatlembur — Lihat riwayat pengajuan lembur Anda',
       '• /riwayatizin — Lihat riwayat izin, sakit, &amp; cuti Anda',
     ].join('\n');
-    await sendTelegramMessage(text, String(chatId), { parse_mode: 'HTML', reply_markup: EMPLOYEE_MENU_KEYBOARD });
+    await sendTelegramMessage(text, String(chatId), {
+      parse_mode: 'HTML',
+      reply_markup: canTgAbsen ? EMPLOYEE_TG_ATT_MENU_KEYBOARD : EMPLOYEE_MENU_KEYBOARD,
+    });
+  };
+
+  const findActiveApprovedOvertime = async (employeeId, nowIso) => {
+    const { date } = getWibNow();
+    const yesterday = addDaysStr(date, -1);
+    const snap = await fsDb.collection('overtime_requests').where('employeeId', '==', employeeId).get().catch(() => null);
+    if (!snap) return null;
+    return snap.docs
+      .map((d) => d.data())
+      .find(
+        (o) =>
+          o.status === 'APPROVED' &&
+          o.date >= yesterday &&
+          o.overtimeSchedule &&
+          nowIso >= o.overtimeSchedule.checkInStart &&
+          nowIso <= o.overtimeSchedule.checkOutEnd,
+      ) || null;
+  };
+
+  const sendTelegramTapPrompt = async (chatId, emp) => {
+    if (emp.attendanceMethod !== 'TELEGRAM') {
+      await sendTelegramMessage(
+        '❌ Absensi Anda diatur menggunakan mesin fingerprint X100-C. Silakan tap jari di mesin.',
+        String(chatId),
+        { reply_markup: EMPLOYEE_MENU_KEYBOARD },
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const { hhmm, date } = getWibNow();
+    const [schHol, activeOt] = await Promise.all([
+      getCachedScheduleAndHolidays(fsDb),
+      findActiveApprovedOvertime(emp.id, nowIso),
+    ]);
+    const empSch = resolveEmpSchedule(schHol.schedule, emp);
+    const outStartMin = getCheckOutStartMin(empSch);
+    const w = new Date(Date.now() + 7 * 3600_000);
+    const nowMin = w.getUTCHours() * 60 + w.getUTCMinutes();
+    const isOutWin = nowMin >= outStartMin;
+    const label = activeOt
+      ? '🌙 Tap Absen Lembur Sekarang'
+      : isOutWin
+        ? '🔵 Tap Absen Pulang Sekarang'
+        : '🟢 Tap Absen Masuk Sekarang';
+    const otInfo = activeOt ? `\n🌙 Lembur aktif: <b>${escHtml(activeOt.requestNo)}</b> (${escHtml(activeOt.plannedStart)}–${escHtml(activeOt.plannedEnd)} WIB)` : '';
+    await sendTelegramMessage(
+      `📍 <b>Absensi Telegram — ${escHtml(emp.fullName)}</b>\n📅 ${escHtml(fmtIndoDate(date))} · 🕒 ${escHtml(hhmm)} WIB${otInfo}\n\nTekan tombol di bawah untuk mencatat absensi:`,
+      String(chatId),
+      {
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[{ text: label, callback_data: 'emp_tap:PUNCH' }]],
+        },
+      },
+    );
+  };
+
+  const recordTelegramTap = async (chatId, emp) => {
+    if (emp.attendanceMethod !== 'TELEGRAM') {
+      await sendTelegramMessage('❌ Absensi Anda wajib menggunakan mesin fingerprint X100-C.', String(chatId));
+      return;
+    }
+    const lastMs = tgTapCooldown.get(emp.id) || 0;
+    if (Date.now() - lastMs < 60_000) {
+      await sendTelegramMessage('⏳ Anda baru saja melakukan tap absen. Tunggu 1 menit sebelum tap lagi.', String(chatId));
+      return;
+    }
+    tgTapCooldown.set(emp.id, Date.now());
+    const nowIso = new Date().toISOString();
+    const fp = normPin(emp.fingerprintId || emp.code);
+    const id = buildEventId('TELEGRAM-BOT', fp, nowIso, 'PUNCH');
+    await fsDb.collection('attendance_logs').doc(id).create({
+      id,
+      deviceId: 'TELEGRAM-BOT',
+      fingerprintId: fp,
+      employeeId: emp.id,
+      type: 'PUNCH',
+      timestamp: nowIso,
+      source: 'API',
+      rawStatus: 'TG',
+      note: 'Absen via Telegram',
+      createdBy: 'telegram-bot',
+      receivedAt: FieldValue.serverTimestamp(),
+    });
+    const [schHol, activeOt] = await Promise.all([
+      getCachedScheduleAndHolidays(fsDb),
+      findActiveApprovedOvertime(emp.id, nowIso),
+    ]);
+    const empSch = resolveEmpSchedule(schHol.schedule, emp);
+    const outStartMin = getCheckOutStartMin(empSch);
+    const w = new Date(Date.parse(nowIso) + 7 * 3600_000);
+    const tapMin = w.getUTCHours() * 60 + w.getUTCMinutes();
+    const tapDate = w.toISOString().slice(0, 10);
+    const tapHhmm = fmtWibTime(nowIso);
+    const isOut = tapMin >= outStartMin;
+    const msgLines = activeOt
+      ? [
+          '🌙 <b>Absen Lembur Telegram Tercatat</b>',
+          '',
+          `Halo <b>${escHtml(emp.fullName)}</b>, absen lembur Anda sudah tercatat.`,
+          `📅 ${escHtml(fmtIndoDate(tapDate))}`,
+          `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
+          `📄 No. Lembur: <b>${escHtml(activeOt.requestNo)}</b>`,
+        ]
+      : [
+          isOut ? '🔵 <b>Absen Pulang Telegram Tercatat</b>' : '🟢 <b>Absen Masuk Telegram Tercatat</b>',
+          '',
+          `Halo <b>${escHtml(emp.fullName)}</b>, ${isOut ? 'absen pulang' : 'absen masuk'} Anda sudah tercatat.`,
+          `📅 ${escHtml(fmtIndoDate(tapDate))}`,
+          `🕒 Pukul <b>${escHtml(tapHhmm)} WIB</b>`,
+        ];
+    await sendTelegramMessage(
+      msgLines.join('\n'),
+      String(chatId),
+      { parse_mode: 'HTML', reply_markup: EMPLOYEE_TG_ATT_MENU_KEYBOARD },
+    );
+    console.log(`[TelegramAbsen] ${emp.fullName} (${emp.code}) tap ${activeOt ? `LEMBUR (${activeOt.requestNo})` : isOut ? 'PULANG' : 'MASUK'} pukul ${tapHhmm} WIB`);
   };
 
   const sendEmployeeAttendanceStatus = async (chatId, emp) => {
@@ -1598,7 +1787,7 @@ function startTelegramBotListener(fsDb) {
 
     const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
     const { schedule } = schHol;
-    const checkOutStartMin = getCheckOutStartMin(schedule);
+    const checkOutStartMin = getCheckOutStartMin(resolveEmpSchedule(schedule, emp));
     const rec = recSnap ? recSnap.docs.map((d) => d.data()).find((r) => r.date === date) || null : null;
     const lv = leaveSnap
       ? leaveSnap.docs
@@ -2139,6 +2328,16 @@ function startTelegramBotListener(fsDb) {
       }
     }
 
+    if (data === 'emp_tap:PUNCH') {
+      const emp = await findEmpByChatId(chatId);
+      if (!emp) {
+        await sendTelegramMessage('Akun Telegram Anda belum tertaut.', String(chatId));
+        return;
+      }
+      await recordTelegramTap(chatId, emp);
+      return;
+    }
+
     if (!data.startsWith('ot_')) return;
 
     if (data === 'ot_cancel') {
@@ -2237,13 +2436,14 @@ function startTelegramBotListener(fsDb) {
       return;
     }
 
-    if ((cmd === '/cekabsen' || cmd === '/absensaya' || cmd === '/riwayatlembur' || cmd === '/riwayatizin') && chatType === 'private') {
+    if ((cmd === '/absen' || cmd === '/cekabsen' || cmd === '/absensaya' || cmd === '/riwayatlembur' || cmd === '/riwayatizin') && chatType === 'private') {
       const emp = await findEmpByChatId(chatId);
       if (!emp) {
         await sendTelegramMessage('Akun Telegram Anda belum tertaut. Ketik nama depan Anda untuk mendaftar.', String(chatId));
         return;
       }
-      if (cmd === '/cekabsen' || cmd === '/absensaya') await sendEmployeeAttendanceStatus(chatId, emp);
+      if (cmd === '/absen') await sendTelegramTapPrompt(chatId, emp);
+      else if (cmd === '/cekabsen' || cmd === '/absensaya') await sendEmployeeAttendanceStatus(chatId, emp);
       else if (cmd === '/riwayatlembur') await sendEmployeeOvertimeHistory(chatId, emp);
       else await sendEmployeeLeaveHistory(chatId, emp);
       return;
@@ -2565,7 +2765,8 @@ async function notifyNewTaps(fsDb, insertedLogs, empInfoById) {
           `📄 No. Lembur: <b>${escHtml(matchedOt.requestNo)}</b>`,
         ].join('\n');
       } else {
-        const isOut = l.type === 'CLOCK_OUT' || (l.type !== 'CLOCK_IN' && tapMin >= checkOutStartMin);
+        const empOutStartMin = getCheckOutStartMin(resolveEmpSchedule(sch, emp));
+        const isOut = l.type === 'CLOCK_OUT' || (l.type !== 'CLOCK_IN' && tapMin >= empOutStartMin);
         msg = [
           isOut ? '🔵 <b>Absen Pulang Tercatat</b>' : '🟢 <b>Absen Masuk Tercatat</b>',
           '',
@@ -2648,13 +2849,24 @@ function startRealtimeTelegramNotifiers(fsDb) {
                 cfg.tg.chatId,
               ).catch(() => undefined);
             }
-            const empChatId = await getEmpChatId(o.employeeId);
+            const { empInfoById } = await getCachedEmployeeMaps(fsDb);
+            const empInfo = empInfoById.get(o.employeeId);
+            const empChatId = String(empInfo?.telegramChatId || '').trim();
             if (empChatId) {
+              const isTgEmp = empInfo?.attendanceMethod === 'TELEGRAM';
               const noteLine = o.decisionNote ? `\n💬 ${approved ? 'Catatan' : 'Alasan'}: ${o.decisionNote}` : '';
-              const nextLine = approved ? '\n\nSilakan lakukan tap masuk & pulang lembur sesuai jadwal.' : '';
+              const nextLine = approved
+                ? isTgEmp
+                  ? '\n\nSilakan tap masuk & pulang lembur lewat tombol di bawah atau perintah /absen.'
+                  : '\n\nSilakan lakukan tap masuk & pulang lembur sesuai jadwal.'
+                : '';
+              const extra = approved && isTgEmp
+                ? { reply_markup: { inline_keyboard: [[{ text: '🌙 Tap Absen Lembur', callback_data: 'emp_tap:PUNCH' }]] } }
+                : undefined;
               await sendTelegramMessage(
                 `${icon} Pengajuan Lembur Anda ${verb} (${o.requestNo})\n📅 ${o.date} · ${o.plannedStart}–${o.plannedEnd} WIB${noteLine}${nextLine}`,
                 empChatId,
+                extra,
               ).catch(() => undefined);
             }
           } else if (prev.verification !== 'VERIFIED' && o.verification === 'VERIFIED') {
@@ -2850,7 +3062,14 @@ async function getCachedEmployeeMaps(fsDb) {
   const fpMap = new Map();
   const empInfoById = new Map();
   for (const e of empRows) {
-    empInfoById.set(e.id, { name: e.fullName || e.code || e.id, telegramChatId: chatIdByEmpId.get(e.id) || '' });
+    empInfoById.set(e.id, {
+      name: e.fullName || e.code || e.id,
+      active: e.active !== false,
+      telegramChatId: chatIdByEmpId.get(e.id) || '',
+      attendanceMethod: e.attendanceMethod === 'TELEGRAM' ? 'TELEGRAM' : 'DEVICE',
+      customStartTime: e.customStartTime || null,
+      customEndTime: e.customEndTime || null,
+    });
     if (e.fingerprintId && (e.active || !fpMap.has(normPin(e.fingerprintId)))) {
       fpMap.set(normPin(e.fingerprintId), e.id);
     }

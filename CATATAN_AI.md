@@ -18,6 +18,35 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-15 00:35 (UTC+7), Antigravity
+- Permintaan: kirim chat otomatis pukul 07:00 WIB ke karyawan yang memakai metode absensi Telegram.
+- Dikerjakan: `bridge/x100c/server.mjs` (`startTelegramScheduler`) kini otomatis mengirim pesan pagi + tombol inline `🟢 Tap Absen Masuk Sekarang` (`emp_tap:PUNCH`) setiap pukul `07:00` WIB pada hari kerja (kecuali sedang cuti/izin/sakit disetujui) ke seluruh karyawan aktif dengan `attendanceMethod === 'TELEGRAM'`, dengan dedup `telegram_state`.
+- Belum selesai / perlu tindakan user: upload `bridge/x100c/server.mjs` ke VPS + `pm2 restart x100c-bridge`.
+
+### 2026-12-15 00:25 (UTC+7), Antigravity
+- Permintaan: tambahkan metode absensi via Telegram (Opsi C — tombol tap biasa tanpa GPS) khusus untuk karyawan di lokasi kedua yang belum punya mesin fingerprint.
+- Dikerjakan:
+  - `src/modules/hr/types/index.ts`, `src/modules/hr/services/employeeService.ts`, `src/modules/hr/pages/EmployeesPage.tsx`: menambahkan field `attendanceMethod` (`DEVICE` = Mesin X100-C, `TELEGRAM` = Telegram Tanpa Mesin) pada form Tambah/Edit Karyawan, tabel, dan panel detail.
+  - `bridge/x100c/server.mjs`: menambahkan perintah `/absen` & tombol inline `emp_tap:PUNCH` (dengan jeda anti-double-tap 1 menit) khusus karyawan dengan `attendanceMethod === 'TELEGRAM'`, termasuk deteksi lembur aktif (`findActiveApprovedOvertime`) dan tombol `🌙 Tap Absen Lembur` otomatis pada notifikasi persetujuan lembur. Tap tersimpan ke `attendance_logs` (`deviceId: 'TELEGRAM-BOT'`, `source: 'API'`, `type: 'PUNCH'`). Karyawan `DEVICE` otomatis ditolak jika mencoba `/absen`.
+- Belum selesai / perlu tindakan user: upload `bridge/x100c/server.mjs` ke VPS + `pm2 restart x100c-bridge`, serta `npm run build` + `firebase deploy --only hosting`.
+
+### 2026-12-14 23:28 (UTC+7), Antigravity
+- Permintaan: tambahkan pengaturan jam kerja spesial/khusus per karyawan agar karyawan dengan jam pulang (atau masuk) berbeda dapat diatur sendiri.
+- Dikerjakan:
+  - `src/modules/hr/types/index.ts` & `src/modules/hr/services/employeeService.ts`: menambahkan field opsional `customStartTime` dan `customEndTime` pada `EmployeeProfile` & `EmployeeInput`.
+  - `src/modules/hr/engine/AttendanceEngine.ts`: menambahkan `resolveEmployeeSchedule` dan menggunakannya di `deriveDay` agar sesi masuk/pulang, telat, pulang awal, dan jam kerja mengikuti jam khusus karyawan bila diisi.
+  - `src/modules/hr/pages/EmployeesPage.tsx`: menambahkan bagian **Jam Kerja Khusus / Spesial (opsional)** pada modal Tambah/Edit Karyawan serta info jadwal di panel Detail Karyawan.
+  - `bridge/x100c/server.mjs`: menambahkan `resolveEmpSchedule` pada `getCachedEmployeeMaps`, `notifyNewTaps`, `buildDailyTelegramReport`, `verifyAttendanceDateFromTelegram`, dan `/cekabsen`.
+- Belum selesai / perlu tindakan user: upload `bridge/x100c/server.mjs` ke VPS + `pm2 restart x100c-bridge`, serta `npm run build` + `firebase deploy --only hosting`.
+
+### 2026-12-14 12:15 (UTC+7), Antigravity
+- Permintaan: tambahkan fitur ID Fingerprint otomatis untuk karyawan yang belum memilikinya.
+- Dikerjakan:
+  - `src/modules/hr/services/employeeService.ts`: menambahkan `nextAvailableFingerprintPin` dan `assignFingerprintPin`.
+  - `src/modules/hr/pages/EmployeesPage.tsx`: form **Tambah Karyawan** otomatis mengisi kolom `ID Fingerprint` dengan PIN berikutnya yang tersedia (tetap bisa diedit manual).
+  - `src/modules/hr/fingerprint/DeviceConnectionService.ts` & `src/modules/hr/pages/DevicesPage.tsx`: saat klik **Dorong Karyawan ke Mesin**, karyawan aktif yang `fingerprintId`-nya kosong otomatis diberi PIN berikutnya yang bebas bentrok (cek data ERP + mesin), disimpan ke Firestore, lalu langsung didorong ke mesin X100-C.
+- Belum selesai / perlu tindakan user: `npm run build` + `firebase deploy --only hosting`.
+
 ### 2026-12-09 18:30 (UTC+7), Antigravity
 - Permintaan: edit data karyawan memunculkan error `Missing or insufficient permissions`, namun tampilan di layar berubah — menanyakan apakah data masuk ke Firestore dan memperbaiki penyebabnya.
 - Dikerjakan:

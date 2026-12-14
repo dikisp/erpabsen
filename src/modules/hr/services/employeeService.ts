@@ -14,6 +14,31 @@ export function mergeEmployees(profiles: EmployeeProfile[], comps: Compensation[
   });
 }
 
+/** Menghasilkan ID Fingerprint (PIN) numerik berikutnya yang belum terpakai. */
+export function nextAvailableFingerprintPin(usedPins: Iterable<string | null | undefined>): string {
+  let max = 0;
+  const used = new Set<string>();
+  for (const raw of usedPins) {
+    const clean = String(raw ?? '').trim().replace(/^0+(?=\d)/, '');
+    if (!clean) continue;
+    used.add(clean);
+    if (/^\d+$/.test(clean)) {
+      const n = Number(clean);
+      if (Number.isSafeInteger(n) && n > max) max = n;
+    }
+  }
+  let candidate = max + 1;
+  while (used.has(String(candidate))) candidate++;
+  return String(candidate);
+}
+
+/** Menetapkan ID Fingerprint otomatis pada karyawan yang belum memilikinya. */
+export async function assignFingerprintPin(user: HrUser, employeeId: string, pin: string): Promise<void> {
+  assertCan(user, 'employee.write');
+  await assertFingerprintUnique(pin, employeeId);
+  await db.set(COL.employees, employeeId, { fingerprintId: pin, updatedAt: SERVER_TS }, true);
+}
+
 export async function loadEmployeesFull(): Promise<Employee[]> {
   const [p, c] = await Promise.all([db.list<EmployeeProfile>(COL.employees), db.list<Compensation>(COL.compensation).catch(() => [] as Compensation[])]);
   return mergeEmployees(p, c);
@@ -28,7 +53,10 @@ export interface EmployeeInput {
   departmentId: string;
   startDate: string;
   fingerprintId: string;
+  attendanceMethod?: 'DEVICE' | 'TELEGRAM' | null;
   telegramChatId?: string | null;
+  customStartTime?: string | null;
+  customEndTime?: string | null;
   dailyWage: number;
   bank?: BankInfo | null;
 }
@@ -42,7 +70,10 @@ const profileOf = (i: EmployeeInput) => ({
   departmentId: i.departmentId,
   startDate: i.startDate,
   fingerprintId: i.fingerprintId.trim(),
+  attendanceMethod: i.attendanceMethod === 'TELEGRAM' ? 'TELEGRAM' : 'DEVICE',
   telegramChatId: i.telegramChatId?.trim() || null,
+  customStartTime: i.customStartTime?.trim() || null,
+  customEndTime: i.customEndTime?.trim() || null,
 });
 
 async function assertFingerprintUnique(fp: string, exceptId?: string) {
