@@ -1439,8 +1439,8 @@ function startTelegramScheduler(fsDb) {
       if (!tg || !tg.enabled) return;
 
       const { date, hhmm, dow } = getWibNow();
+      const { schedule, holidays } = await getCachedScheduleAndHolidays(fsDb);
       if (!tg.includeHolidays) {
-        const { schedule, holidays } = await getCachedScheduleAndHolidays(fsDb);
         const workDays = schedule.workDays || [1, 2, 3, 4, 5, 6];
         if (!workDays.includes(dow) || holidays.some((h) => h.date === date)) return;
       }
@@ -1449,7 +1449,17 @@ function startTelegramScheduler(fsDb) {
       if (tg.morningEnabled && tg.morningTime === hhmm) targets.push('morning');
       if (tg.eveningEnabled && tg.eveningTime === hhmm) targets.push('evening');
       const send07Prompt = hhmm === '07:00';
-      if (!targets.length && !send07Prompt) return;
+
+      const { empInfoById } = await getCachedEmployeeMaps(fsDb);
+      const minToHhmmStr = (m) => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, '0')}:${String(((m % 1440) + 1440) % 1440 % 60).padStart(2, '0')}`;
+      const dueOutEmps = [];
+      for (const [empId, info] of empInfoById.entries()) {
+        if (!info.active || info.attendanceMethod !== 'TELEGRAM' || !info.telegramChatId) continue;
+        const empOutMin = getCheckOutStartMin(resolveEmpSchedule(schedule, info));
+        if (minToHhmmStr(empOutMin) === hhmm) dueOutEmps.push({ empId, info, empOutMin });
+      }
+
+      if (!targets.length && !send07Prompt && !dueOutEmps.length) return;
 
       const stateRef = fsDb.collection('hr_settings').doc('telegram_state');
       const stateSnap = await stateRef.get().catch(() => null);
@@ -1472,7 +1482,6 @@ function startTelegramScheduler(fsDb) {
         const promptKey = `${date}_tg_prompt_0700`;
         if (!sentMemory.has(promptKey) && !stateData[promptKey]) {
           sentMemory.add(promptKey);
-          const { empInfoById } = await getCachedEmployeeMaps(fsDb);
           const lvSnap = await fsDb.collection('leave_requests').where('endDate', '>=', date).get().catch(() => null);
           const onLeaveIds = new Set(
             (lvSnap ? lvSnap.docs.map((d) => d.data()) : [])
@@ -1496,6 +1505,69 @@ function startTelegramScheduler(fsDb) {
           }
           await stateRef.set({ [promptKey]: new Date().toISOString() }, { merge: true }).catch(() => undefined);
           if (sent > 0) console.log(`[Telegram] Prompt absen pagi 07:00 WIB terkirim ke ${sent} karyawan Telegram.`);
+        }
+      }
+
+      if (dueOutEmps.length > 0) {
+        const pendingOut = dueOutEmps.filter(({ empId }) => {
+          const k = `${date}_tg_out_${empId}`;
+          return !sentMemory.has(k) && !stateData[k];
+        });
+        if (pendingOut.length > 0) {
+          const cutoffHour = Number(settings?.dayCutoffHour ?? 5);
+          const dayStartUtcIso = new Date(Date.parse(`${date}T00:00:00+07:00`)).toISOString();
+          const [recSnap, logSnap, lvSnap] = await Promise.all([
+            fsDb.collection('attendance_records').where('date', '==', date).get().catch(() => null),
+            fsDb.collection('attendance_logs').where('timestamp', '>=', dayStartUtcIso).get().catch(() => null),
+            fsDb.collection('leave_requests').where('endDate', '>=', date).get().catch(() => null),
+          ]);
+          const recByEmp = new Map((recSnap ? recSnap.docs : []).map((d) => [d.data().employeeId, d.data()]));
+          const onLeaveIds = new Set(
+            (lvSnap ? lvSnap.docs.map((d) => d.data()) : [])
+              .filter((l) => l.status === 'APPROVED' && l.startDate <= date && l.endDate >= date)
+              .map((l) => l.employeeId),
+          );
+          const logsByEmp = new Map();
+          for (const d of (logSnap ? logSnap.docs : [])) {
+            const l = d.data();
+            if (!l.employeeId) continue;
+            const ms = Date.parse(l.timestamp);
+            if (Number.isNaN(ms)) continue;
+            const w = new Date(ms + 7 * 3600_000);
+            if (w.toISOString().slice(0, 10) !== date || w.getUTCHours() < cutoffHour) continue;
+            if (!logsByEmp.has(l.employeeId)) logsByEmp.set(l.employeeId, []);
+            logsByEmp.get(l.employeeId).push({ type: effectivePunchType(l), min: w.getUTCHours() * 60 + w.getUTCMinutes() });
+          }
+
+          const statePatch = {};
+          let sentOut = 0;
+          for (const { empId, info, empOutMin } of pendingOut) {
+            const k = `${date}_tg_out_${empId}`;
+            sentMemory.add(k);
+            statePatch[k] = new Date().toISOString();
+            if (onLeaveIds.has(empId)) continue;
+            const rec = recByEmp.get(empId);
+            const empLogs = logsByEmp.get(empId) || [];
+            const hasIn = Boolean(rec?.clockIn) || empLogs.some((t) => t.type === 'CLOCK_IN' || (t.type === 'PUNCH' && t.min < empOutMin));
+            const hasOut = Boolean(rec?.clockOut) || empLogs.some((t) => t.type === 'CLOCK_OUT' || (t.type === 'PUNCH' && t.min >= empOutMin));
+            if (!hasIn || hasOut) continue;
+
+            const msg = [
+              `🕔 <b>Waktunya absen pulang, ${escHtml(info.name)}!</b>`,
+              `📅 ${escHtml(fmtIndoDate(date))} · 🕒 ${escHtml(hhmm)} WIB`,
+              '',
+              'Sesi absen pulang sudah dibuka. Silakan tekan tombol di bawah untuk mencatat absen pulang:',
+            ].join('\n');
+            await sendTelegramMessage(msg, info.telegramChatId, {
+              parse_mode: 'HTML',
+              reply_markup: { inline_keyboard: [[{ text: '🔵 Tap Absen Pulang Sekarang', callback_data: 'emp_tap:PUNCH' }]] },
+            }).catch((e) => console.error(`[Telegram] Gagal kirim prompt pulang ke ${info.name}:`, formatErr(e)));
+            sentOut++;
+          }
+          if (Object.keys(statePatch).length > 0) {
+            await stateRef.set(statePatch, { merge: true }).catch(() => undefined);
+          }
+          if (sentOut > 0) console.log(`[Telegram] Prompt absen pulang (${hhmm} WIB) terkirim ke ${sentOut} karyawan Telegram.`);
         }
       }
     } catch (err) {

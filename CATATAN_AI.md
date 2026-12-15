@@ -18,6 +18,11 @@
 
 ## Log (terbaru di atas)
 
+### 2026-12-15 11:06 (UTC+7), Antigravity
+- Permintaan: tambahkan pesan tap pulang otomatis untuk pengguna Telegram pada pukul `17:45` (mengikuti jam mulai sesi pulang masing-masing karyawan).
+- Dikerjakan: `bridge/x100c/server.mjs` (`startTelegramScheduler`) kini otomatis mengirim pesan pulang + tombol inline `🔵 Tap Absen Pulang Sekarang` (`emp_tap:PUNCH`) tepat pada jam mulai sesi pulang masing-masing karyawan Telegram (`17:45` WIB pada jadwal `08:00–18:00`, atau mengikuti `customEndTime - 15 menit` jika punya jam khusus), khusus bagi yang sudah absen masuk hari itu dan belum absen pulang (dengan dedup `telegram_state`).
+- Belum selesai / perlu tindakan user: upload `bridge/x100c/server.mjs` ke VPS + `pm2 restart x100c-bridge`.
+
 ### 2026-12-15 00:35 (UTC+7), Antigravity
 - Permintaan: kirim chat otomatis pukul 07:00 WIB ke karyawan yang memakai metode absensi Telegram.
 - Dikerjakan: `bridge/x100c/server.mjs` (`startTelegramScheduler`) kini otomatis mengirim pesan pagi + tombol inline `🟢 Tap Absen Masuk Sekarang` (`emp_tap:PUNCH`) setiap pukul `07:00` WIB pada hari kerja (kecuali sedang cuti/izin/sakit disetujui) ke seluruh karyawan aktif dengan `attendanceMethod === 'TELEGRAM'`, dengan dedup `telegram_state`.
